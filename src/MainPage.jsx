@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, ZoomControl, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
@@ -20,7 +20,7 @@ L.Icon.Default.mergeOptions({
 });
 
 const originIcon = new L.Icon({
-  iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2-blue.png',
+  iconUrl: markerIcon,
   shadowUrl: markerShadow,
   iconSize: [25, 41],
   iconAnchor: [12, 41],
@@ -78,6 +78,32 @@ const NOC_OFFLINE_RATES = {
 const NOC_CACHE_KEY = 'journeynavi_noc_prices_v2';
 const NOC_REFRESH_MS = 30 * 60 * 1000; // refresh every 30 minutes
 
+function safeStorageGet(key, fallback = null) {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw === null ? fallback : JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function safeStorageSet(key, value) {
+  if (typeof window === 'undefined') return false;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clampNumber(value, min = 0, max = Number.MAX_SAFE_INTEGER) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return min;
+  return Math.min(max, Math.max(min, number));
+}
+
 function getNocOfflineRates(city = 'Kathmandu', requestedZone = null) {
   const zone = requestedZone || NOC_CITY_ZONES[city] || 'category3';
   return {
@@ -98,36 +124,42 @@ function parseNocProductPage(html, zone) {
   if (!html || typeof DOMParser === 'undefined') return null;
 
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  const blocks = Array.from(doc.querySelectorAll('.pricedet, .price-details, table, .card, .card-body'));
-  if (!blocks.length) return null;
-
   const zoneHints = {
-    category1: ['charali', 'biratnagar', 'birgunj', 'amlekhjung', 'bhalbari', 'nepalgunj', 'dhangadhi'],
+    category1: ['birgunj', 'biratnagar', 'charali', 'mahendranagar', 'amlekhjung', 'bhalwari', 'nepalgunj', 'dhangadhi'],
     category2: ['surkhet', 'dang'],
     category3: ['kathmandu', 'pokhara', 'dipayal']
   };
-
   const hints = zoneHints[zone] || zoneHints.category3;
-  const block = blocks.find((candidate) => {
-    const text = normalizePlaceText(candidate.textContent || '');
-    return hints.some((hint) => text.includes(hint));
-  });
+  const candidates = [];
 
-  if (!block) return null;
+  for (const table of Array.from(doc.querySelectorAll('table'))) {
+    const tableText = normalizePlaceText(table.textContent || '');
+    if (!hints.some((hint) => tableText.includes(hint))) continue;
 
-  const rows = Array.from(block.querySelectorAll('tr'));
-  const firstDataRow = rows.find((row) => row.querySelectorAll('td').length >= 2);
-  if (!firstDataRow) return null;
+    for (const row of Array.from(table.querySelectorAll('tr'))) {
+      const cells = Array.from(row.querySelectorAll('th,td')).map((cell) =>
+        (cell.textContent || '').replace(/\s+/g, ' ').trim()
+      );
+      const dateIndex = cells.findIndex((cell) => /20\d{2}[-/]\d{2}[-/]\d{2}/.test(cell));
+      if (dateIndex < 0) continue;
 
-  const cells = Array.from(firstDataRow.querySelectorAll('td')).map((cell) =>
-    cell.textContent.replace(/\\s+/g, ' ').trim()
-  );
+      const numericCells = cells.filter((cell, index) =>
+        index !== dateIndex && /(?:rs\.?\s*)?\d+(?:\.\d+)?/i.test(cell)
+      );
+      if (!numericCells.length) continue;
 
-  const priceIndex = cells.findIndex((cell) => /\b(?:rs\.?\s*)?\d+(?:\.\d+)?\b/i.test(cell));
-  const dateIndex = cells.findIndex((cell) => /\b20\d{2}[-/]\d{2}[-/]\d{2}\b/.test(cell));
-  const price = priceIndex >= 0 ? Number.parseFloat(cells[priceIndex].replace(/[^0-9.]/g, '')) : NaN;
-  const effectiveDate = dateIndex >= 0 ? cells[dateIndex] : null;
-  return Number.isFinite(price) ? { price, effectiveDate } : null;
+      const priceMatch = numericCells[numericCells.length - 1].match(/(?:rs\.?\s*)?(\d+(?:\.\d+)?)/i);
+      const price = priceMatch ? Number.parseFloat(priceMatch[1]) : NaN;
+      if (!Number.isFinite(price)) continue;
+
+      const date = cells[dateIndex].match(/20\d{2}[-/]\d{2}[-/]\d{2}/)?.[0] || null;
+      candidates.push({ price, effectiveDate: date });
+    }
+  }
+
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => String(b.effectiveDate || '').localeCompare(String(a.effectiveDate || '')));
+  return candidates[0];
 }
 
 async function fetchJsonWithTimeout(url, timeoutMs = 10000, options = {}) {
@@ -226,7 +258,21 @@ function MapViewController({ center, zoom, activePlace }) {
   return null;
 }
 
-export default function MainPage({ 
+function MapResizeHandler() {
+  const map = useMap();
+  useEffect(() => {
+    const refresh = () => map.invalidateSize({ pan: false });
+    const timer = window.setTimeout(refresh, 150);
+    window.addEventListener('resize', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', refresh);
+    };
+  }, [map]);
+  return null;
+}
+
+function MainPageContent({ 
   initialRole = 'user', 
   onBackToLanding, 
   onOpenAdminModal, 
@@ -293,16 +339,17 @@ export default function MainPage({
   });
 
   const [routeError, setRouteError] = useState('');
+  const [isRouting, setIsRouting] = useState(false);
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
+  const nocRequestRef = useRef(0);
+  const placeSearchAbortRef = useRef(null);
+  const routeAbortRef = useRef(null);
+  const [savedJourneyCount, setSavedJourneyCount] = useState(0);
 
   const [customPlaces, setCustomPlaces] = useState(() => {
-    try {
-      const saved = localStorage.getItem('bca_admin_places');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
+    const saved = safeStorageGet('bca_admin_places', []);
+    return Array.isArray(saved) ? saved : [];
   });
 
   const [savedPlaces, setSavedPlaces] = useState([]);
@@ -316,26 +363,15 @@ export default function MainPage({
 
   const loadNocPrices = useCallback(async (city = selectedCity, silent = false, zoneOverride = nocZone) => {
     const zone = zoneOverride || NOC_CITY_ZONES[city] || 'category3';
-    const cachedForCity = (() => {
-      try {
-        const raw = localStorage.getItem(NOC_CACHE_KEY);
-        const data = raw ? JSON.parse(raw) : {};
-        return data?.[city] || null;
-      } catch {
-        return null;
-      }
-    })();
+    const requestId = ++nocRequestRef.current;
+    const allCacheRaw = safeStorageGet(NOC_CACHE_KEY, {});
+    const allCache = allCacheRaw && typeof allCacheRaw === 'object' && !Array.isArray(allCacheRaw) ? allCacheRaw : {};
+    const cachedForCity = allCache[city] || null;
 
     if (cachedForCity && cachedForCity.zone === zone && Number.isFinite(Number(cachedForCity.petrol)) && Number.isFinite(Number(cachedForCity.diesel))) {
-      setNocRates((prev) => ({
-        ...prev,
-        ...cachedForCity,
-        zone: cachedForCity.zone || zone,
-        zoneLabel: cachedForCity.zoneLabel || NOC_ZONE_LABELS[zone],
-        status: 'cached'
-      }));
-    } else if (!nocRates || nocRates.zone !== zone) {
-      setNocRates(getNocOfflineRates(city));
+      setNocRates((prev) => ({ ...prev, ...cachedForCity, zone, zoneLabel: cachedForCity.zoneLabel || NOC_ZONE_LABELS[zone], status: 'cached' }));
+    } else {
+      setNocRates((prev) => ({ ...(prev || {}), ...getNocOfflineRates(city, zone) }));
     }
 
     setNocStatus('loading');
@@ -343,46 +379,37 @@ export default function MainPage({
 
     try {
       const live = await fetchNocLiveRates(city, zone);
+      if (requestId !== nocRequestRef.current) return;
       setNocRates(live);
       setNocStatus('live');
       setNocLastChecked(new Date().toISOString());
-      try {
-        const existingRaw = localStorage.getItem(NOC_CACHE_KEY);
-        const existing = existingRaw ? JSON.parse(existingRaw) : {};
-        existing[city] = { ...live, cachedAt: new Date().toISOString() };
-        localStorage.setItem(NOC_CACHE_KEY, JSON.stringify(existing));
-      } catch {
-        // Storage can be disabled/quota-limited; live data still works.
-      }
+      const existingRaw = safeStorageGet(NOC_CACHE_KEY, {});
+      const existing = existingRaw && typeof existingRaw === 'object' && !Array.isArray(existingRaw) ? existingRaw : {};
+      existing[city] = { ...live, cachedAt: new Date().toISOString() };
+      safeStorageSet(NOC_CACHE_KEY, existing);
     } catch (error) {
-      const offline = cachedForCity
-        ? {
-            ...cachedForCity,
-            status: 'cached',
-            source: cachedForCity.source || 'Previously fetched NOC price'
-          }
-        : getNocOfflineRates(city);
-
+      if (requestId !== nocRequestRef.current) return;
+      const offline = cachedForCity ? { ...cachedForCity, status: 'cached' } : getNocOfflineRates(city, zone);
       setNocRates(offline);
       setNocStatus('cached');
       setNocLastChecked(new Date().toISOString());
-      setNocError('Live NOC refresh failed. Using the latest available NOC cache.');
+      setNocError('Live NOC refresh failed. Using the latest available official NOC cache.');
       if (!silent) notify('NOC live refresh failed; using cached official pricing.', 'warning');
     }
-  }, [selectedCity, nocRates, notify, nocZone]);
+  }, [selectedCity, nocZone, notify]);
 
   // Load immediately, then keep the displayed NOC rate fresh.
   useEffect(() => {
     loadNocPrices(selectedCity, true, nocZone);
     const intervalId = window.setInterval(() => loadNocPrices(selectedCity, true, nocZone), NOC_REFRESH_MS);
-    return () => {
-      window.clearInterval(intervalId);
-    };
-  }, [selectedCity, nocZone]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => window.clearInterval(intervalId);
+  }, [selectedCity, nocZone, loadNocPrices]);
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      placeSearchAbortRef.current?.abort();
+      routeAbortRef.current?.abort();
     };
   }, []);
 
@@ -403,9 +430,14 @@ export default function MainPage({
     foodAndActivities: acc.foodAndActivities + (stop.spend?.foodAndActivities || 0)
   }), { transport: 0, accommodation: 0, foodAndActivities: 0 }), [itinerary]);
 
-  const listToRender = useMemo(() => 
-    viewingSaved ? savedPlaces : places, 
-  [viewingSaved, savedPlaces, places]);
+  const listToRender = useMemo(() => {
+    const source = viewingSaved ? savedPlaces : places;
+    return source.filter((place) => {
+      const lat = Number(place?.lat);
+      const lng = Number(place?.lng);
+      return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+    });
+  }, [viewingSaved, savedPlaces, places]);
 
   const adminMapOnlyPlaces = useMemo(() => {
     if (userRole !== 'admin') return [];
@@ -426,18 +458,14 @@ export default function MainPage({
   }, [selectedCity]);
   
   useEffect(() => {
-    localStorage.setItem('bca_admin_places', JSON.stringify(customPlaces));
+    safeStorageSet('bca_admin_places', customPlaces);
   }, [customPlaces]);
 
   useEffect(() => {
     if (currentUser) {
       const userKey = `journey_saved_${currentUser.email || currentUser.id || 'user'}`;
-      try {
-        const saved = localStorage.getItem(userKey);
-        setSavedPlaces(saved ? JSON.parse(saved) : []);
-      } catch (e) {
-        setSavedPlaces([]);
-      }
+      const saved = safeStorageGet(userKey, []);
+      setSavedPlaces(Array.isArray(saved) ? saved : []);
     } else {
       setSavedPlaces([]);
       setViewingSaved(false);
@@ -447,7 +475,12 @@ export default function MainPage({
   useEffect(() => {
     if (currentUser) {
       const userKey = `journey_saved_${currentUser.email || currentUser.id || 'user'}`;
-      localStorage.setItem(userKey, JSON.stringify(savedPlaces));
+      safeStorageSet(userKey, savedPlaces);
+      const journeyKey = `journey_journeys_${currentUser.email || currentUser.id || 'user'}`;
+      const storedJourneys = safeStorageGet(journeyKey, []);
+      setSavedJourneyCount(Array.isArray(storedJourneys) ? storedJourneys.length : 0);
+    } else {
+      setSavedJourneyCount(0);
     }
   }, [savedPlaces, currentUser]);
 
@@ -468,6 +501,10 @@ export default function MainPage({
   }, []);
 
   const fetchPlaces = async () => {
+    if (isSearching) return;
+    placeSearchAbortRef.current?.abort();
+    const searchController = new AbortController();
+    placeSearchAbortRef.current = searchController;
     setIsSearching(true);
     resetSearchState();
     setHasSearched(true);
@@ -512,7 +549,7 @@ export default function MainPage({
       let success = false;
       for (const endpoint of apiEndpoints) {
         try {
-          const response = await fetch(`${endpoint}?data=${encodeURIComponent(overpassQuery)}`);
+          const response = await fetch(`${endpoint}?data=${encodeURIComponent(overpassQuery)}`, { signal: searchController.signal, headers: { Accept: 'application/json' } });
           if (!response.ok) continue;
 
           const data = await response.json();
@@ -541,6 +578,7 @@ export default function MainPage({
             break;
           }
         } catch (err) {
+          if (err?.name === 'AbortError') throw err;
           console.warn(`Overpass mirror offline: ${endpoint}`, err);
         }
       }
@@ -572,15 +610,20 @@ export default function MainPage({
         setApiError(`No ${activeCategory.label.toLowerCase()} found within 10 km of ${selectedCity}.`);
       }
     } catch (err) {
+      if (err?.name === 'AbortError') return;
       console.error('Place Search Error:', err);
       setApiError(err?.message || 'Unable to load live places right now.');
       setPlaces([]);
     } finally {
-      setIsSearching(false);
+      if (placeSearchAbortRef.current === searchController) {
+        placeSearchAbortRef.current = null;
+        setIsSearching(false);
+      }
     }
   };
 
   const handleSelectPlace = useCallback((place) => {
+    setRouteError('');
     setSelectedPlaceForTransit(place);
     setStopSpend({ accommodation: 0, foodAndActivities: 0 });
     setShowTransitModal(true);
@@ -664,7 +707,7 @@ export default function MainPage({
       category: adminNewPlace.category,
       lat,
       lng,
-      googleMapsUrl: adminNewPlace.googleMapsUrl.trim(),
+      googleMapsUrl: /^https?:\/\//i.test(adminNewPlace.googleMapsUrl.trim()) ? adminNewPlace.googleMapsUrl.trim() : '',
       isCustom: true,
       createdAt: new Date().toISOString()
     };
@@ -687,6 +730,9 @@ export default function MainPage({
   };
 
   const handleDeleteAdminCustomPlace = (placeId) => {
+    const place = customPlaces.find((item) => item.id === placeId);
+    if (!place) return;
+    if (typeof window !== 'undefined' && !window.confirm(`Delete \"${place.name}\" from admin locations?`)) return;
     setCustomPlaces((prev) => prev.filter((place) => place.id !== placeId));
     setPlaces((prev) => prev.filter((place) => place.id !== placeId));
     setSavedPlaces((prev) => prev.filter((place) => place.id !== placeId));
@@ -694,67 +740,120 @@ export default function MainPage({
   };
 
   const handleConfirmTransitRoute = async () => {
-    if (!selectedPlaceForTransit) return;
+    if (!selectedPlaceForTransit || isRouting) return;
+
+    routeAbortRef.current?.abort();
+    const routeController = new AbortController();
+    routeAbortRef.current = routeController;
     const place = selectedPlaceForTransit;
     setRouteError('');
-    setShowTransitModal(false);
+    setIsRouting(true);
 
     const lastStop = itinerary.length > 0 ? itinerary[itinerary.length - 1].place : null;
-    const origin = lastStop ? [lastStop.lat, lastStop.lng] : (userLocation || [CITIES[selectedCity].lat, CITIES[selectedCity].lng]);
-    const destination = [place.lat, place.lng];
-    
+    const origin = lastStop ? [Number(lastStop.lat), Number(lastStop.lng)] : (userLocation || [CITIES[selectedCity].lat, CITIES[selectedCity].lng]);
+    const destination = [Number(place.lat), Number(place.lng)];
+    if (!origin.every(Number.isFinite) || !destination.every(Number.isFinite)) {
+      setRouteError('This place has invalid coordinates, so a route cannot be calculated.');
+      setIsRouting(false);
+      return;
+    }
+
+    setShowTransitModal(false);
     setMapCenter(destination);
     setMapZoom(15);
 
+    const routeServer = vehicleType === 'cycle' ? 'https://routing.openstreetmap.de/routed-bike' : vehicleType === 'running' ? 'https://routing.openstreetmap.de/routed-foot' : 'https://routing.openstreetmap.de/routed-car';
+
     try {
-      const url = `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${destination[1]},${destination[0]}?overview=full&geometries=geojson`;
-      const res = await fetch(url);
+      const coordinates = `${origin[1]},${origin[0]};${destination[1]},${destination[0]}`;
+      const url = `${routeServer}/route/v1/driving/${coordinates}?overview=full&geometries=geojson`;
+      const res = await fetch(url, { signal: routeController.signal, headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error(`Routing service returned HTTP ${res.status}.`);
       const data = await res.json();
+      if (!data.routes?.[0]) throw new Error(data.message || 'No route was found between the selected locations.');
 
-      if (data.routes?.[0]) {
-        const route = data.routes[0];
-        const routeGeometry = route.geometry.coordinates.map(c => [c[1], c[0]]);
-        const distKm = route.distance / 1000;
-        const durationMins = Math.round(route.duration / 60);
-        
-        let transitCost = 0, transitLabel = '', extraStats = null; 
+      const route = data.routes[0];
+      const routeGeometry = route.geometry?.coordinates?.map((c) => [c[1], c[0]]) || [];
+      const distKm = Number(route.distance || 0) / 1000;
+      let durationMins = Math.max(1, Math.round(Number(route.duration || 0) / 60));
+      let transitCost = 0;
+      let transitLabel = '';
+      let extraStats = null;
 
-        if (vehicleType === 'bike') {
-          transitCost = Math.round((distKm / (fuelEfficiency || 35)) * fuelPrice);
-          transitLabel = `Personal Bike (${fuelType.toUpperCase()} @ Rs.${fuelPrice}/L)`;
-        } else if (vehicleType === 'car') {
-          transitCost = Math.round((distKm / (fuelEfficiency || 12)) * fuelPrice);
-          transitLabel = `Personal Car (${fuelType.toUpperCase()} @ Rs.${fuelPrice}/L)`;
-        } else if (vehicleType === 'running') {
-          transitLabel = 'Running / Walking Route';
-          extraStats = `~${Math.round(distKm * 65)} kcal | ${(6.0 * distKm).toFixed(0)} min run time`;
-        } else if (vehicleType === 'cycle') {
-          transitLabel = 'Bicycle (Zero Fuel)';
-        } else if (vehicleType === 'ride_hailing') {
-          transitCost = Math.round((rideService === 'pathao' ? 60 : 70) + (distKm * (rideService === 'pathao' ? 35 : 45)));
-          transitLabel = rideService === 'pathao' ? 'Pathao Ride' : 'InDrive Ride';
-        }
-
-        setItinerary(prev => [...prev, {
-          id: `stop_${Date.now()}`,
-          place: place,
-          geometry: routeGeometry,
-          spend: { ...stopSpend },
-          info: {
-            distance: `${distKm.toFixed(1)} km`, duration: `${durationMins} min`,
-            travelMode: transitLabel, transitCost, extraStats
-          }
-        }]);
+      if (vehicleType === 'bike') {
+        transitCost = Math.round((distKm / clampNumber(fuelEfficiency, 1, 1000)) * Math.max(0, fuelPrice));
+        transitLabel = `Personal Bike • ${fuelType.toUpperCase()} @ Rs.${Number(fuelPrice).toFixed(1)}/L`;
+      } else if (vehicleType === 'car') {
+        transitCost = Math.round((distKm / clampNumber(fuelEfficiency, 1, 1000)) * Math.max(0, fuelPrice));
+        transitLabel = `Personal Car • ${fuelType.toUpperCase()} @ Rs.${Number(fuelPrice).toFixed(1)}/L`;
+      } else if (vehicleType === 'running') {
+        durationMins = Math.max(1, Math.round(distKm * 6));
+        transitLabel = 'Walking / Running Route';
+        extraStats = `~${Math.round(distKm * 65)} kcal`;
+      } else if (vehicleType === 'cycle') {
+        durationMins = Math.max(1, Math.round((distKm / 15) * 60));
+        transitLabel = 'Bicycle • zero fuel cost';
+      } else {
+        const base = rideService === 'pathao' ? 60 : 70;
+        const perKm = rideService === 'pathao' ? 35 : 45;
+        transitCost = Math.max(0, Math.round(base + distKm * perKm));
+        transitLabel = `${rideService === 'pathao' ? 'Pathao' : 'inDrive'} • estimated fare`;
+        extraStats = 'Fare estimate only; provider price may differ.';
       }
+
+      setItinerary((prev) => [...prev, {
+        id: `stop_${Date.now()}`,
+        place,
+        geometry: routeGeometry,
+        spend: { accommodation: clampNumber(stopSpend.accommodation), foodAndActivities: clampNumber(stopSpend.foodAndActivities) },
+        info: { distance: `${distKm.toFixed(1)} km`, duration: `${durationMins} min`, travelMode: transitLabel, transitCost, extraStats, fuelPrice: vehicleType === 'bike' || vehicleType === 'car' ? Number(fuelPrice) : 0 }
+      }]);
+      notify(`${place.name} added to your journey.`, 'success');
     } catch (err) {
+      if (err?.name === 'AbortError') return;
       console.error('OSRM Route Error:', err);
-      setRouteError('Unable to calculate the driving route right now. Check your connection and try again.');
+      setRouteError(err?.message || 'Unable to calculate this route right now.');
       notify('Route calculation failed.', 'warning');
+      setShowTransitModal(true);
+    } finally {
+      if (routeAbortRef.current === routeController) {
+        routeAbortRef.current = null;
+        setIsRouting(false);
+      }
     }
   };
 
   const removeItineraryStop = (index) => {
-    setItinerary(prev => prev.filter((_, i) => i !== index));
+    setItinerary((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const itineraryDistanceKm = useMemo(() => itinerary.reduce((sum, stop) => sum + (Number.parseFloat(stop.info?.distance) || 0), 0), [itinerary]);
+  const itineraryDurationMin = useMemo(() => itinerary.reduce((sum, stop) => sum + (Number.parseFloat(stop.info?.duration) || 0), 0), [itinerary]);
+
+  const handleFinalizeJourney = () => {
+    const userKey = currentUser?.email || currentUser?.id;
+    if (!userKey) {
+      notify('Sign in to save a journey report.', 'warning');
+      return;
+    }
+    const journeyKey = `journey_journeys_${userKey}`;
+    const previous = safeStorageGet(journeyKey, []);
+    const saved = Array.isArray(previous) ? previous : [];
+    const journey = {
+      id: `journey_${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      city: selectedCity,
+      totalBudget,
+      totalSpent: totalSpent.transport + totalSpent.accommodation + totalSpent.foodAndActivities,
+      totalDistanceKm: Number(itineraryDistanceKm.toFixed(1)),
+      totalDurationMin: itineraryDurationMin,
+      itinerary
+    };
+    const next = [...saved, journey].slice(-20);
+    safeStorageSet(journeyKey, next);
+    setSavedJourneyCount(next.length);
+    setShowFinalizeModal(false);
+    notify('Journey report saved successfully.', 'success');
   };
 
   return (
@@ -843,13 +942,13 @@ export default function MainPage({
                         type="number" 
                         value={budgets[cat.key]} 
                         min="0"
-                        onChange={(e) => setBudgets(prev => ({ ...prev, [cat.key]: Math.max(0, Number(e.target.value) || 0) }))}
+                        onChange={(e) => setBudgets(prev => ({ ...prev, [cat.key]: Math.max(0, clampNumber(e.target.value)) }))}
                         style={{ width: '90px', padding: '3px 6px', fontWeight: 'bold', border: '1px solid #cbd5e1', borderRadius: '4px', textAlign: 'right' }}
                       />
                     </div>
                   </div>
                   <input type="range" className="editorial-slider" 
-                    min={cat.min} 
+                    min={0} 
                     max={cat.max} 
                     step={cat.step} 
                     value={budgets[cat.key]} 
@@ -918,7 +1017,6 @@ export default function MainPage({
                         sourceUrl: NOC_OFFICIAL_URLS.retail,
                         status: 'cached'
                       });
-                      loadNocPrices(selectedCity, false, nextZone);
                     }}
                     style={{ width: '100%', marginTop: '4px', padding: '6px 8px' }}
                   >
@@ -983,7 +1081,7 @@ export default function MainPage({
                     min="0"
                     step="0.1"
                     value={manualFuelPrice}
-                    onChange={(e) => setManualFuelPrice(Math.max(0, Number(e.target.value) || 0))}
+                    onChange={(e) => setManualFuelPrice(Math.max(0, clampNumber(e.target.value)))}
                     style={{ width: '90px', padding: '5px 6px', border: '1px solid #cbd5e1', borderRadius: '5px', textAlign: 'right' }}
                   />
                 </div>
@@ -1097,7 +1195,15 @@ export default function MainPage({
 
             {itinerary.length > 0 && (
               <div className="control-card" style={{ background: '#f8fafc', borderColor: '#93c5fd' }}>
-                <label style={{ color: '#1e40af' }}>Your Itinerary ({itinerary.length} Stops)</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                  <label style={{ color: '#1e40af', margin: 0 }}>Your Itinerary ({itinerary.length} Stops)</label>
+                  <button type="button" onClick={() => { if (typeof window === 'undefined' || window.confirm('Clear all itinerary stops?')) setItinerary([]); }} style={{ border: 'none', background: 'transparent', color: '#64748b', cursor: 'pointer', fontSize: '0.75rem' }}>Clear all</button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px', marginTop: '10px', marginBottom: '8px' }}>
+                  <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '5px', padding: '7px' }}><span className="micro-label">Distance</span><strong style={{ display: 'block' }}>{itineraryDistanceKm.toFixed(1)} km</strong></div>
+                  <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '5px', padding: '7px' }}><span className="micro-label">Travel time</span><strong style={{ display: 'block' }}>{itineraryDurationMin} min</strong></div>
+                  <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '5px', padding: '7px' }}><span className="micro-label">Saved reports</span><strong style={{ display: 'block' }}>{savedJourneyCount}</strong></div>
+                </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}>
                   {itinerary.map((stop, i) => (
                     <div key={stop.id} style={{ background: '#fff', padding: '8px', borderRadius: '4px', border: '1px solid #e2e8f0', fontSize: '0.85rem' }}>
@@ -1116,7 +1222,7 @@ export default function MainPage({
                   style={{ width: '100%', marginTop: '15px', background: '#10b981', color: 'white' }} 
                   onClick={() => setShowFinalizeModal(true)}
                 >
-                  Finalize Journey & Budget ➔
+                  Review & Save Journey ➔
                 </button>
               </div>
             )}
@@ -1166,11 +1272,15 @@ export default function MainPage({
           </div>
         </aside>
 
-        <section className="map-wrapper">
-          <MapContainer center={mapCenter} zoom={mapZoom} zoomControl={false}>
+        <section className="map-wrapper" style={{ minHeight: '520px', height: '100%' }}>
+          <MapContainer center={mapCenter} zoom={mapZoom} zoomControl={false} style={{ width: '100%', height: '100%', minHeight: '520px' }}>
             <MapViewController center={mapCenter} zoom={mapZoom} />
-            <TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <Marker position={userLocation || [CITIES[selectedCity].lat, CITIES[selectedCity].lng]} icon={originIcon} />
+            <MapResizeHandler />
+            <ZoomControl position="topright" />
+            <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+            <Marker position={userLocation || [CITIES[selectedCity].lat, CITIES[selectedCity].lng]} icon={originIcon}>
+              <Popup><strong>{userLocation ? 'Your current location' : `${selectedCity} start point`}</strong></Popup>
+            </Marker>
             
             {listToRender.map(place => (
               <Marker key={`search_${place.id}`} position={[place.lat, place.lng]} eventHandlers={{ click: () => handleSelectPlace(place) }}>
@@ -1434,24 +1544,27 @@ export default function MainPage({
                 </div>
               )}
 
+              {routeError && (
+                <div style={{ marginBottom: '12px', padding: '9px 10px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', borderRadius: '6px', fontSize: '0.8rem' }}>⚠️ {routeError}</div>
+              )}
               <label className="micro-label">2. Estimated Spending at Stop (NPR)</label>
               <div className="clean-metrics-row" style={{ marginTop: '5px' }}>
                 <div>
                   <label className="micro-label" style={{ color: '#64748b' }}>Accommodation</label>
                   <input type="number" className="editorial-input" value={stopSpend.accommodation} 
-                    onChange={e => setStopSpend({...stopSpend, accommodation: Number(e.target.value) || 0})} placeholder="e.g. 1500" />
+                    onChange={e => setStopSpend({...stopSpend, accommodation: clampNumber(e.target.value)})} placeholder="e.g. 1500" />
                 </div>
                 <div>
                   <label className="micro-label" style={{ color: '#64748b' }}>Food / Entry Fees</label>
                   <input type="number" className="editorial-input" value={stopSpend.foodAndActivities} 
-                    onChange={e => setStopSpend({...stopSpend, foodAndActivities: Number(e.target.value) || 0})} placeholder="e.g. 500" />
+                    onChange={e => setStopSpend({...stopSpend, foodAndActivities: clampNumber(e.target.value)})} placeholder="e.g. 500" />
                 </div>
               </div>
             </div>
 
             <div className="clean-modal-footer">
               <button className="nav-ghost-btn" onClick={() => setShowTransitModal(false)}>Cancel</button>
-              <button className="admin-submit-btn" onClick={handleConfirmTransitRoute}>Add to Journey ➔</button>
+              <button className="admin-submit-btn" onClick={handleConfirmTransitRoute} disabled={isRouting}>{isRouting ? 'Calculating route…' : 'Add to Journey ➔'}</button>
             </div>
           </div>
         </div>
@@ -1506,8 +1619,8 @@ export default function MainPage({
             </div>
 
             <div className="clean-modal-footer" style={{ justifyContent: 'center', paddingTop: '20px' }}>
-              <button className="admin-submit-btn" style={{ width: '100%', fontSize: '1.1rem', padding: '12px' }} onClick={() => setShowFinalizeModal(false)}>
-                Confirm & Close Itinerary
+              <button className="admin-submit-btn" style={{ width: '100%', fontSize: '1.1rem', padding: '12px' }} onClick={handleFinalizeJourney} disabled={!currentUser}>
+                {currentUser ? 'Save Journey & Close ➔' : 'Sign In to Save Journey'}
               </button>
             </div>
           </div>
@@ -1536,5 +1649,41 @@ export default function MainPage({
         </div>
       )}
     </div>
+  );
+}
+
+class MainPageErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: error?.message || 'Unexpected application error.' };
+  }
+  componentDidCatch(error) {
+    console.error('JourneyNavi render error:', error);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: '30px', background: '#f8fafc' }}>
+          <div style={{ maxWidth: '620px', width: '100%', background: '#fff', border: '1px solid #fecaca', borderRadius: '12px', padding: '24px', boxShadow: '0 20px 50px rgba(15,23,42,.10)' }}>
+            <h2 style={{ marginTop: 0 }}>JourneyNavi could not render this screen</h2>
+            <p style={{ color: '#64748b', lineHeight: 1.6 }}>A runtime error was caught instead of leaving a blank screen.</p>
+            <div style={{ background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', borderRadius: '7px', padding: '10px', fontSize: '0.8rem', marginBottom: '15px', wordBreak: 'break-word' }}>{this.state.message}</div>
+            <button type="button" onClick={() => window.location.reload()} style={{ border: 'none', borderRadius: '7px', padding: '10px 14px', background: '#2563eb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>Reload JourneyNavi</button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function MainPage(props) {
+  return (
+    <MainPageErrorBoundary>
+      <MainPageContent {...props} />
+    </MainPageErrorBoundary>
   );
 }

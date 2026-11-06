@@ -4,13 +4,14 @@ import MainPage from './MainPage.jsx';
 import Signin from './Signin.jsx';
 import Signup from './Signup.jsx';
 import AdminLoginModal from './AdminLoginModal.jsx';
+import AdminDashboard from './AdminDashboard.jsx'; // 1. Import Admin Dashboard
 
 export default function App() {
   const [currentView, setCurrentView] = useState('landing'); 
   const [userRole, setUserRole] = useState('user');
   const [authMode, setAuthMode] = useState(null); 
   const [showAdminModal, setShowAdminModal] = useState(false);
-  const [currentUser, setCurrentUser] = useState(null); // Stores logged-in user data
+  const [currentUser, setCurrentUser] = useState(null);
 
   const handleLoginSuccess = (userData) => {
     setCurrentUser(userData);
@@ -23,6 +24,11 @@ export default function App() {
     setCurrentUser(null);
     setUserRole('user');
   };
+
+  // 2. Render full Admin Dashboard Console when in admin mode
+  if (userRole === 'admin') {
+    return <AdminDashboard onExitAdmin={() => setUserRole('user')} />;
+  }
 
   return (
     <>
@@ -45,7 +51,7 @@ export default function App() {
         />
       )}
 
-      {/* Auth Modal Backdrop */}
+      {/* Auth Modal */}
       {authMode && (
         <div className="modal-backdrop" onClick={() => setAuthMode(null)}>
           <div className="clean-modal-card" onClick={e => e.stopPropagation()}>
@@ -80,7 +86,6 @@ export default function App() {
           onAdminSuccess={() => {
             setUserRole('admin');
             setShowAdminModal(false);
-            setCurrentView('main');
           }} 
         />
       )}
