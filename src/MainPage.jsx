@@ -44,39 +44,11 @@ const CATEGORIES = [
   { id: 'restaurant', label: 'Restaurants', singular: 'Restaurant', icon: '🍽️', tags: ['"amenity"="restaurant"', '"amenity"="fast_food"'] }
 ];
 
-// Nepal Oil Corporation (NOC) live-price configuration.
-// The official NOC site publishes prices by region/depot, not one nationwide rate.
-// Browser apps can be blocked by NOC CORS, so production should expose
-// VITE_NOC_PRICE_API or a same-origin /api/noc-prices proxy that reads noc.org.np.
+// Nepal Oil Corporation (NOC) official website links (redirect only, no live scraping/fetch).
 const NOC_OFFICIAL_URLS = {
   petrol: 'https://www.noc.org.np/fuel-prices/petrol',
-  diesel: 'https://www.noc.org.np/fuel-prices/diesel',
-  retail: 'https://www.noc.org.np/fuel-prices/petrol'
+  diesel: 'https://www.noc.org.np/fuel-prices/diesel'
 };
-
-const NOC_CITY_ZONES = {
-  Kathmandu: 'category3',
-  Pokhara: 'category3',
-  Chitwan: 'category1',
-  Lumbini: 'category1'
-};
-
-const NOC_ZONE_LABELS = {
-  category1: 'NOC Category 1 depots',
-  category2: 'NOC Category 2 (Surkhet / Dang)',
-  category3: 'NOC Category 3 (Kathmandu / Pokhara / Dipayal)'
-};
-
-// Current official NOC values verified from the official price pages.
-// These are an offline safety cache only; the UI clearly marks them as cached.
-const NOC_OFFLINE_RATES = {
-  category1: { petrol: 197.5, diesel: 197.5, effectiveDate: '2026-10-01' },
-  category2: { petrol: 199, diesel: 199, effectiveDate: '2026-10-01' },
-  category3: { petrol: 200, diesel: 200, effectiveDate: '2026-10-01' }
-};
-
-const NOC_CACHE_KEY = 'journeynavi_noc_prices_v2';
-const NOC_REFRESH_MS = 30 * 60 * 1000; // refresh every 30 minutes
 
 function safeStorageGet(key, fallback = null) {
   if (typeof window === 'undefined') return fallback;
@@ -104,147 +76,8 @@ function clampNumber(value, min = 0, max = Number.MAX_SAFE_INTEGER) {
   return Math.min(max, Math.max(min, number));
 }
 
-function getNocOfflineRates(city = 'Kathmandu', requestedZone = null) {
-  const zone = requestedZone || NOC_CITY_ZONES[city] || 'category3';
-  return {
-    ...NOC_OFFLINE_RATES[zone],
-    zone,
-    zoneLabel: NOC_ZONE_LABELS[zone],
-    source: 'NOC official cache',
-    sourceUrl: NOC_OFFICIAL_URLS.retail,
-    status: 'cached'
-  };
-}
-
 function normalizePlaceText(value = '') {
   return value.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function parseNocProductPage(html, zone) {
-  if (!html || typeof DOMParser === 'undefined') return null;
-
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const zoneHints = {
-    category1: ['birgunj', 'biratnagar', 'charali', 'mahendranagar', 'amlekhjung', 'bhalwari', 'nepalgunj', 'dhangadhi'],
-    category2: ['surkhet', 'dang'],
-    category3: ['kathmandu', 'pokhara', 'dipayal']
-  };
-  const hints = zoneHints[zone] || zoneHints.category3;
-  const candidates = [];
-
-  for (const table of Array.from(doc.querySelectorAll('table'))) {
-    const tableText = normalizePlaceText(table.textContent || '');
-    if (!hints.some((hint) => tableText.includes(hint))) continue;
-
-    for (const row of Array.from(table.querySelectorAll('tr'))) {
-      const cells = Array.from(row.querySelectorAll('th,td')).map((cell) =>
-        (cell.textContent || '').replace(/\s+/g, ' ').trim()
-      );
-      const dateIndex = cells.findIndex((cell) => /20\d{2}[-/]\d{2}[-/]\d{2}/.test(cell));
-      if (dateIndex < 0) continue;
-
-      const numericCells = cells.filter((cell, index) =>
-        index !== dateIndex && /(?:rs\.?\s*)?\d+(?:\.\d+)?/i.test(cell)
-      );
-      if (!numericCells.length) continue;
-
-      const priceMatch = numericCells[numericCells.length - 1].match(/(?:rs\.?\s*)?(\d+(?:\.\d+)?)/i);
-      const price = priceMatch ? Number.parseFloat(priceMatch[1]) : NaN;
-      if (!Number.isFinite(price)) continue;
-
-      const date = cells[dateIndex].match(/20\d{2}[-/]\d{2}[-/]\d{2}/)?.[0] || null;
-      candidates.push({ price, effectiveDate: date });
-    }
-  }
-
-  if (!candidates.length) return null;
-  candidates.sort((a, b) => String(b.effectiveDate || '').localeCompare(String(a.effectiveDate || '')));
-  return candidates[0];
-}
-
-async function fetchJsonWithTimeout(url, timeoutMs = 10000, options = {}) {
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, { ...options, signal: controller.signal });
-    if (!response.ok) throw new Error(`Request failed (${response.status})`);
-    return await response.json();
-  } finally {
-    window.clearTimeout(timeoutId);
-  }
-}
-
-async function fetchTextWithTimeout(url, timeoutMs = 10000) {
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { Accept: 'text/html,application/xhtml+xml' }
-    });
-    if (!response.ok) throw new Error(`Request failed (${response.status})`);
-    return await response.text();
-  } finally {
-    window.clearTimeout(timeoutId);
-  }
-}
-
-async function fetchNocLiveRates(city, zoneOverride) {
-  const zone = zoneOverride || NOC_CITY_ZONES[city] || 'category3';
-
-  // 1) Preferred production path: your own backend/serverless endpoint.
-  const configuredApi = (typeof window !== 'undefined' && window.__JOURNEYNAVI_NOC_API__) || '/api/noc-prices';
-  const apiCandidates = configuredApi ? [configuredApi] : [];
-
-  for (const baseUrl of apiCandidates) {
-    try {
-      const url = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}city=${encodeURIComponent(city)}&zone=${encodeURIComponent(zone)}`;
-      const data = await fetchJsonWithTimeout(url, 8000);
-      const petrol = Number(data?.petrol);
-      const diesel = Number(data?.diesel);
-
-      if (Number.isFinite(petrol) && Number.isFinite(diesel)) {
-        return {
-          petrol,
-          diesel,
-          effectiveDate: data.effectiveDate || data.lastUpdated || null,
-          zone: data.zone || zone,
-          zoneLabel: data.zoneLabel || NOC_ZONE_LABELS[zone],
-          source: data.source || 'NOC official via server',
-          sourceUrl: data.sourceUrl || NOC_OFFICIAL_URLS.retail,
-          status: 'live'
-        };
-      }
-    } catch (error) {
-      // Continue to the official-page proxy fallback below.
-    }
-  }
-
-  // 2) Official NOC page fallback for browser-only deployments.
-  // This still reads NOC's official pages; the proxy only solves browser CORS.
-  const proxy = 'https://api.allorigins.win/raw?url=';
-  const [petrolHtml, dieselHtml] = await Promise.all([
-    fetchTextWithTimeout(`${proxy}${encodeURIComponent(NOC_OFFICIAL_URLS.petrol)}`, 12000),
-    fetchTextWithTimeout(`${proxy}${encodeURIComponent(NOC_OFFICIAL_URLS.diesel)}`, 12000)
-  ]);
-
-  const petrol = parseNocProductPage(petrolHtml, zone);
-  const diesel = parseNocProductPage(dieselHtml, zone);
-
-  if (!petrol || !diesel) {
-    throw new Error('NOC pages loaded but no matching regional price rows were found.');
-  }
-
-  return {
-    petrol: petrol.price,
-    diesel: diesel.price,
-    effectiveDate: petrol.effectiveDate || diesel.effectiveDate || null,
-    zone,
-    zoneLabel: NOC_ZONE_LABELS[zone],
-    source: 'NOC official via browser proxy',
-    sourceUrl: NOC_OFFICIAL_URLS.retail,
-    status: 'live'
-  };
 }
 
 function MapViewController({ center, zoom, activePlace }) {
@@ -302,22 +135,12 @@ function MainPageContent({
     foodAndActivities: 20000 
   });
   
-  // NOC Fuel Rates Auto-Sync State
-  const [nocRates, setNocRates] = useState(() => getNocOfflineRates(selectedCity));
-  const [nocStatus, setNocStatus] = useState('cached'); // loading | live | cached | error
-  const [nocLastChecked, setNocLastChecked] = useState(null);
-  const [nocError, setNocError] = useState('');
-  const [nocZone, setNocZone] = useState(() => NOC_CITY_ZONES[selectedCity] || 'category3');
+  // Fuel Rate State (user-editable; official NOC site link provided for checking latest rates)
   const [fuelType, setFuelType] = useState('petrol'); // 'petrol' | 'diesel'
-  const [useManualFuelPrice, setUseManualFuelPrice] = useState(false);
-  const [manualFuelPrice, setManualFuelPrice] = useState(0);
+  const [fuelPrice, setFuelPrice] = useState(200);
   const [vehicleType, setVehicleType] = useState('bike');
   const [rideService, setRideService] = useState('pathao');
   const [fuelEfficiency, setFuelEfficiency] = useState(35);
-
-  const fuelPrice = useManualFuelPrice
-    ? manualFuelPrice
-    : Number(nocRates?.[fuelType] || 0);
 
   // Multi-Stop Itinerary State
   const [itinerary, setItinerary] = useState([]);
@@ -343,7 +166,6 @@ function MainPageContent({
   const [isRouting, setIsRouting] = useState(false);
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
-  const nocRequestRef = useRef(0);
   const placeSearchAbortRef = useRef(null);
   const routeAbortRef = useRef(null);
   const [savedJourneyCount, setSavedJourneyCount] = useState(0);
@@ -362,50 +184,6 @@ function MainPageContent({
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const loadNocPrices = useCallback(async (city = selectedCity, silent = false, zoneOverride = nocZone) => {
-    const zone = zoneOverride || NOC_CITY_ZONES[city] || 'category3';
-    const requestId = ++nocRequestRef.current;
-    const allCacheRaw = safeStorageGet(NOC_CACHE_KEY, {});
-    const allCache = allCacheRaw && typeof allCacheRaw === 'object' && !Array.isArray(allCacheRaw) ? allCacheRaw : {};
-    const cachedForCity = allCache[city] || null;
-
-    if (cachedForCity && cachedForCity.zone === zone && Number.isFinite(Number(cachedForCity.petrol)) && Number.isFinite(Number(cachedForCity.diesel))) {
-      setNocRates((prev) => ({ ...prev, ...cachedForCity, zone, zoneLabel: cachedForCity.zoneLabel || NOC_ZONE_LABELS[zone], status: 'cached' }));
-    } else {
-      setNocRates((prev) => ({ ...(prev || {}), ...getNocOfflineRates(city, zone) }));
-    }
-
-    setNocStatus('loading');
-    setNocError('');
-
-    try {
-      const live = await fetchNocLiveRates(city, zone);
-      if (requestId !== nocRequestRef.current) return;
-      setNocRates(live);
-      setNocStatus('live');
-      setNocLastChecked(new Date().toISOString());
-      const existingRaw = safeStorageGet(NOC_CACHE_KEY, {});
-      const existing = existingRaw && typeof existingRaw === 'object' && !Array.isArray(existingRaw) ? existingRaw : {};
-      existing[city] = { ...live, cachedAt: new Date().toISOString() };
-      safeStorageSet(NOC_CACHE_KEY, existing);
-    } catch (error) {
-      if (requestId !== nocRequestRef.current) return;
-      const offline = cachedForCity ? { ...cachedForCity, status: 'cached' } : getNocOfflineRates(city, zone);
-      setNocRates(offline);
-      setNocStatus('cached');
-      setNocLastChecked(new Date().toISOString());
-      setNocError('Live NOC refresh failed. Using the latest available official NOC cache.');
-      if (!silent) notify('NOC live refresh failed; using cached official pricing.', 'warning');
-    }
-  }, [selectedCity, nocZone, notify]);
-
-  // Load immediately, then keep the displayed NOC rate fresh.
-  useEffect(() => {
-    loadNocPrices(selectedCity, true, nocZone);
-    const intervalId = window.setInterval(() => loadNocPrices(selectedCity, true, nocZone), NOC_REFRESH_MS);
-    return () => window.clearInterval(intervalId);
-  }, [selectedCity, nocZone, loadNocPrices]);
-
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -413,12 +191,6 @@ function MainPageContent({
       routeAbortRef.current?.abort();
     };
   }, []);
-
-  useEffect(() => {
-    if (!useManualFuelPrice) {
-      setManualFuelPrice(Number(nocRates?.[fuelType] || 0));
-    }
-  }, [fuelType, nocRates, useManualFuelPrice]);
 
   const totalBudget = useMemo(() => 
     budgets.transport + budgets.accommodation + budgets.foodAndActivities, 
@@ -451,11 +223,6 @@ function MainPageContent({
     );
   }, [userRole, customPlaces, listToRender]);
 
-  useEffect(() => {
-    const cityZone = NOC_CITY_ZONES[selectedCity] || 'category3';
-    setNocZone(cityZone);
-  }, [selectedCity]);
-  
   useEffect(() => {
     safeStorageSet('bca_admin_places', customPlaces);
   }, [customPlaces]);
@@ -969,136 +736,79 @@ function MainPageContent({
               </div>
             </div>
 
-            {/* 2. NOC LIVE FUEL RATE SYNC CONTROL */}
+            {/* 2. FUEL RATE & OFFICIAL NOC WEBSITE LINK */}
             <div className="control-card" style={{ background: '#f0fdf4', borderColor: '#86efac' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', marginBottom: '8px' }}>
-                <div>
-                  <label style={{ color: '#166534', fontWeight: 'bold', margin: 0, display: 'block' }}>
-                    ⛽ NOC Fuel Prices
-                  </label>
-                  <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                    {nocRates?.zoneLabel || NOC_ZONE_LABELS[NOC_CITY_ZONES[selectedCity]]}
-                  </span>
-                </div>
-                <span style={{
-                  fontSize: '0.7rem',
-                  color: nocStatus === 'live' ? '#166534' : '#92400e',
-                  background: nocStatus === 'live' ? '#dcfce7' : '#fef3c7',
-                  padding: '3px 7px',
-                  borderRadius: '999px',
-                  whiteSpace: 'nowrap',
-                  fontWeight: 700
-                }}>
-                  {nocStatus === 'live' ? 'LIVE' : nocStatus === 'loading' ? 'SYNCING…' : 'CACHED'}
-                </span>
-              </div>
+              <label style={{ color: '#166534', fontWeight: 'bold', marginBottom: '8px', display: 'block' }}>
+                ⛽ Fuel Prices (NOC)
+              </label>
+              <p style={{ fontSize: '0.76rem', color: '#475569', margin: '0 0 10px 0', lineHeight: 1.45 }}>
+                Check the latest official petrol &amp; diesel rates on the Nepal Oil Corporation website, then enter the rate below for trip costing.
+              </p>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '10px' }}>
-                <div style={{ background: '#fff', padding: '9px', borderRadius: '6px', border: '1px solid #bbf7d0', textAlign: 'center' }}>
-                  <span style={{ fontSize: '0.75rem', color: '#64748b', display: 'block' }}>Petrol</span>
-                  <strong style={{ color: '#15803d', fontSize: '1.05rem' }}>Rs. {Number(nocRates?.petrol || 0).toFixed(1)}/L</strong>
-                </div>
-                <div style={{ background: '#fff', padding: '9px', borderRadius: '6px', border: '1px solid #bbf7d0', textAlign: 'center' }}>
-                  <span style={{ fontSize: '0.75rem', color: '#64748b', display: 'block' }}>Diesel</span>
-                  <strong style={{ color: '#15803d', fontSize: '1.05rem' }}>Rs. {Number(nocRates?.diesel || 0).toFixed(1)}/L</strong>
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '8px', marginBottom: '9px' }}>
-                <label style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                  NOC price zone
-                  <select
-                    className="editorial-select"
-                    value={nocZone}
-                    onChange={(e) => {
-                      const nextZone = e.target.value;
-                      setNocZone(nextZone);
-                      setNocRates({
-                        ...NOC_OFFLINE_RATES[nextZone],
-                        zone: nextZone,
-                        zoneLabel: NOC_ZONE_LABELS[nextZone],
-                        source: 'NOC official cache',
-                        sourceUrl: NOC_OFFICIAL_URLS.retail,
-                        status: 'cached'
-                      });
-                    }}
-                    style={{ width: '100%', marginTop: '4px', padding: '6px 8px' }}
-                  >
-                    <option value="category1">Category 1 · major Terai depots</option>
-                    <option value="category2">Category 2 · Surkhet / Dang</option>
-                    <option value="category3">Category 3 · Kathmandu / Pokhara / Dipayal</option>
-                  </select>
-                </label>
-              </div>
-
-              <div style={{ fontSize: '0.72rem', color: '#64748b', marginBottom: '10px' }}>
-                Effective: <strong>{nocRates?.effectiveDate || 'Not available'}</strong>
-                {nocLastChecked && <> · Checked {new Date(nocLastChecked).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</>}
-              </div>
-
-              {nocError && ( 
-                <div style={{ padding: '8px 10px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', fontSize: '0.78rem', marginBottom: '10px' }}>
-                  ⚠️ {nocError}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '10px' }}>
                 <select
                   className="editorial-select"
                   value={fuelType}
                   onChange={(e) => setFuelType(e.target.value)}
                   style={{ flex: 1, padding: '6px 8px' }}
                 >
-                  <option value="petrol">Petrol · Rs. {Number(nocRates?.petrol || 0).toFixed(1)}/L</option>
-                  <option value="diesel">Diesel · Rs. {Number(nocRates?.diesel || 0).toFixed(1)}/L</option>
+                  <option value="petrol">Petrol</option>
+                  <option value="diesel">Diesel</option>
                 </select>
-                <button
-                  type="button"
-                  className="nav-ghost-btn"
-                  onClick={() => loadNocPrices(selectedCity, false, nocZone)}
-                  disabled={nocStatus === 'loading'}
-                  style={{ padding: '6px 9px', border: '1px solid #86efac', color: '#166534', background: '#fff' }}
-                  title="Refresh NOC price"
-                >
-                  ↻
-                </button>
-              </div>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.78rem', color: '#475569' }}>
-                <input
-                  type="checkbox"
-                  checked={useManualFuelPrice}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    setUseManualFuelPrice(enabled);
-                    if (enabled && !manualFuelPrice) setManualFuelPrice(Number(nocRates?.[fuelType] || 0));
-                  }}
-                />
-                Use manual fuel-rate override
-              </label>
-
-              {useManualFuelPrice && (
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px' }}>
-                  <span style={{ fontSize: '0.78rem', color: '#64748b', flex: 1 }}>Costing rate (NPR/L)</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <span style={{ fontSize: '0.78rem', color: '#64748b' }}>Rs.</span>
                   <input
                     type="number"
                     min="0"
-                    step="0.1"
-                    value={manualFuelPrice}
-                    onChange={(e) => setManualFuelPrice(Math.max(0, clampNumber(e.target.value)))}
-                    style={{ width: '90px', padding: '5px 6px', border: '1px solid #cbd5e1', borderRadius: '5px', textAlign: 'right' }}
+                    step="0.5"
+                    value={fuelPrice}
+                    onChange={(e) => setFuelPrice(Math.max(0, clampNumber(e.target.value)))}
+                    style={{ width: '80px', padding: '5px 6px', border: '1px solid #cbd5e1', borderRadius: '5px', textAlign: 'right' }}
+                    aria-label="Fuel rate in NPR per litre"
                   />
+                  <span style={{ fontSize: '0.75rem', color: '#64748b' }}>/L</span>
                 </div>
-              )}
+              </div>
 
-              <a
-                href={NOC_OFFICIAL_URLS.retail}
-                target="_blank"
-                rel="noreferrer"
-                style={{ display: 'inline-block', marginTop: '9px', fontSize: '0.72rem', color: '#166534' }}
-              >
-                View official NOC price page ↗
-              </a>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <a
+                  href={NOC_OFFICIAL_URLS.petrol}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    flex: 1,
+                    textAlign: 'center',
+                    padding: '7px 10px',
+                    borderRadius: '6px',
+                    background: '#166534',
+                    color: '#ffffff',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    textDecoration: 'none'
+                  }}
+                >
+                  Petrol Prices (NOC) ↗
+                </a>
+                <a
+                  href={NOC_OFFICIAL_URLS.diesel}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    flex: 1,
+                    textAlign: 'center',
+                    padding: '7px 10px',
+                    borderRadius: '6px',
+                    background: '#ffffff',
+                    color: '#166534',
+                    border: '1px solid #86efac',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    textDecoration: 'none'
+                  }}
+                >
+                  Diesel Prices (NOC) ↗
+                </a>
+              </div>
             </div>
 
             <div className="control-card">
