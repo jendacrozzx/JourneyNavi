@@ -1,5 +1,5 @@
 import React from 'react';
-import './Landingpage.css';
+import './LandingPage.css';
 
 const ArrowRightIcon = () => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -8,13 +8,15 @@ const ArrowRightIcon = () => (
   </svg>
 );
 
-export default function LandingPage({ 
-  onEnterApp, 
-  onOpenAdminModal, 
-  onOpenAuthModal, 
-  currentUser, 
-  onLogout 
+export default function LandingPage({
+  onEnterApp,
+  onOpenAdminModal,
+  onOpenAuthModal,
+  currentUser,
+  onLogout
 }) {
+  const isAdmin = currentUser?.role === 'admin';
+
   return (
     <div className="landing-page-wrapper">
       <nav className="landing-top-nav">
@@ -27,27 +29,37 @@ export default function LandingPage({
           {currentUser ? (
             <>
               <span style={{ fontSize: '0.9rem', fontWeight: 600, color: '#334155' }}>
-                Hi, {currentUser.name || currentUser.email || 'Arshia'}
+                Hi, {currentUser.name || currentUser.email}
               </span>
               <button className="nav-ghost-btn" onClick={onLogout}>
                 Sign Out
               </button>
+              <button className="nav-solid-btn" onClick={() => onEnterApp()}>
+                Get Started
+              </button>
+              {isAdmin && (
+                <>
+                  <div className="nav-divider"></div>
+                  <button className="admin-access-btn" onClick={onOpenAdminModal}>
+                    <span className="admin-icon">🛡️</span> Admin Console
+                  </button>
+                </>
+              )}
             </>
           ) : (
-            <button className="nav-ghost-btn" onClick={onOpenAuthModal}>
-              Sign In
-            </button>
+            <>
+              <button className="nav-ghost-btn" onClick={onOpenAuthModal}>
+                Sign In
+              </button>
+              <button className="nav-solid-btn" onClick={() => onEnterApp()}>
+                Get Started
+              </button>
+              <div className="nav-divider"></div>
+              <button className="admin-access-btn" onClick={onOpenAdminModal}>
+                <span className="admin-icon">🛡️</span> Admin Login
+              </button>
+            </>
           )}
-
-          <button className="nav-solid-btn" onClick={() => onEnterApp('user')}>
-            Get Started
-          </button>
-          
-          <div className="nav-divider"></div>
-          
-          <button className="admin-access-btn" onClick={onOpenAdminModal}>
-            <span className="admin-icon">🛡️</span> Admin Console
-          </button>
         </div>
       </nav>
 
@@ -68,7 +80,7 @@ export default function LandingPage({
 
         {/* Hero Actions */}
         <div className="hero-cta-group">
-          <button className="hero-primary-btn" onClick={() => onEnterApp('user')}>
+          <button className="hero-primary-btn" onClick={() => onEnterApp()}>
             <span>Launch Workspace</span>
             <ArrowRightIcon />
           </button>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 // @ts-ignore
 import L from 'leaflet';
@@ -36,21 +36,18 @@ function MapFlyTo({ center }) {
 function parseCoordinatesInput(input) {
   const cleanInput = input.trim();
 
-  // 1. Direct lat,lng (e.g., "27.7172, 85.3240")
   const latLngRegex = /(-?\d+\.\d+),\s*(-?\d+\.\d+)/;
   const matchDirect = cleanInput.match(latLngRegex);
   if (matchDirect) {
     return { lat: parseFloat(matchDirect[1]), lng: parseFloat(matchDirect[2]) };
   }
 
-  // 2. Google Maps URL (@lat,lng)
   const gmapsRegex = /@(-?\d+\.\d+),(-?\d+\.\d+)/;
   const matchGmaps = cleanInput.match(gmapsRegex);
   if (matchGmaps) {
     return { lat: parseFloat(matchGmaps[1]), lng: parseFloat(matchGmaps[2]) };
   }
 
-  // 3. Query params (?q=lat,lng)
   const queryRegex = /[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)/;
   const matchQuery = cleanInput.match(queryRegex);
   if (matchQuery) {
@@ -60,7 +57,7 @@ function parseCoordinatesInput(input) {
   return null;
 }
 
-export default function AdminDashboard({ onExitAdmin }) {
+export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace, onLogout }) {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -76,26 +73,29 @@ export default function AdminDashboard({ onExitAdmin }) {
 
   const API_URL = 'http://localhost/backend/admin_get_users.php';
 
-  const fetchUsers = async () => {
+  const fetchUsers = useCallback(async () => {
     setLoading(true);
+    setErrorMessage('');
     try {
-      const res = await fetch(API_URL);
+      const res = await fetch(API_URL, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {}
+      });
       const data = await res.json();
-      if (data.status === 'success') {
+      if (res.ok && data.status === 'success') {
         setUsers(data.data);
       } else {
         setErrorMessage(data.message || 'Failed to fetch users.');
       }
     } catch (err) {
-      setErrorMessage('Could not connect to backend server.');
+      setErrorMessage('Could not connect to backend server. Check if XAMPP Apache is running.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [authToken]);
 
   useEffect(() => {
     fetchUsers();
-  }, []);
+  }, [fetchUsers]);
 
   const handleDeleteUser = async (id, name) => {
     if (!window.confirm(`Are you sure you want to remove user "${name}"?`)) return;
@@ -103,11 +103,14 @@ export default function AdminDashboard({ onExitAdmin }) {
     try {
       const res = await fetch(API_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        },
         body: JSON.stringify({ id }),
       });
       const data = await res.json();
-      if (data.status === 'success') {
+      if (res.ok && data.status === 'success') {
         setUsers(prev => prev.filter(u => u.id !== id));
       } else {
         alert(data.message || 'Error deleting user.');
@@ -121,7 +124,7 @@ export default function AdminDashboard({ onExitAdmin }) {
     e.preventDefault();
     const coords = parseCoordinatesInput(mapInputText);
     if (!coords) {
-      alert("❌ Invalid coordinates or Google Maps link. Please paste a link containing '@lat,lng' or direct coordinates like '27.7172, 85.3240'.");
+      alert("Invalid coordinates or Google Maps link. Please paste a link containing '@lat,lng' or direct coordinates like '27.7172, 85.3240'.");
       return;
     }
 
@@ -143,7 +146,8 @@ export default function AdminDashboard({ onExitAdmin }) {
   const filteredUsers = users.filter(
     u =>
       u.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      u.email.toLowerCase().includes(searchTerm.toLowerCase())
+      u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (u.role || 'user').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   return (
@@ -155,8 +159,16 @@ export default function AdminDashboard({ onExitAdmin }) {
           <h2>JourneyNavi <span>Admin Console</span></h2>
         </div>
         <div className="admin-dash-controls">
+          {currentUser && (
+            <span style={{ fontSize: '0.85rem', color: '#cbd5e1', fontWeight: 600 }}>
+              {currentUser.name} ({currentUser.email})
+            </span>
+          )}
           <button className="refresh-btn" onClick={fetchUsers}>↻ Refresh Data</button>
-          <button className="exit-admin-btn" onClick={onExitAdmin}>Exit Console</button>
+          {onOpenWorkspace && (
+            <button className="refresh-btn" onClick={onOpenWorkspace}>Map Workspace</button>
+          )}
+          <button className="exit-admin-btn" onClick={onLogout}>Sign Out</button>
         </div>
       </header>
 
@@ -165,7 +177,7 @@ export default function AdminDashboard({ onExitAdmin }) {
         {/* Metric Cards */}
         <div className="admin-metrics-grid">
           <div className="metric-card">
-            <span className="metric-label">TOTAL REGISTERED USERS</span>
+            <span className="metric-label">TOTAL REGISTERED ACCOUNTS</span>
             <div className="metric-value">{users.length}</div>
             <span className="metric-sub">Synced with journeynavi_db</span>
           </div>
@@ -177,13 +189,12 @@ export default function AdminDashboard({ onExitAdmin }) {
           <div className="metric-card highlight-card">
             <span className="metric-label">SYSTEM STATUS</span>
             <div className="metric-value text-positive">ONLINE</div>
-            <span className="metric-sub">Database Connected</span>
+            <span className="metric-sub">Database Auth Active</span>
           </div>
         </div>
 
         {/* Layout Grid */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 420px', gap: '1.5rem', alignItems: 'start' }}>
-          
           {/* Left Column: User Database Records */}
           <div className="admin-table-container">
             <div className="table-header-bar">
@@ -194,7 +205,7 @@ export default function AdminDashboard({ onExitAdmin }) {
               <input
                 type="text"
                 className="admin-search-input"
-                placeholder="Search by name or email..."
+                placeholder="Search by name, email or role..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
               />
@@ -214,32 +225,55 @@ export default function AdminDashboard({ onExitAdmin }) {
                       <th>ID</th>
                       <th>USER NAME</th>
                       <th>EMAIL ADDRESS</th>
+                      <th>ROLE</th>
                       <th>REGISTERED ON</th>
                       <th style={{ textAlign: 'right' }}>ACTIONS</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredUsers.map(user => (
-                      <tr key={user.id}>
-                        <td className="col-id">#{user.id}</td>
-                        <td className="col-name">
-                          <div className="user-avatar-small">{user.name.charAt(0).toUpperCase()}</div>
-                          <strong>{user.name}</strong>
-                        </td>
-                        <td className="col-email">{user.email}</td>
-                        <td className="col-date">
-                          {user.created_at ? new Date(user.created_at).toLocaleString() : 'N/A'}
-                        </td>
-                        <td className="col-actions">
-                          <button
-                            className="delete-user-btn"
-                            onClick={() => handleDeleteUser(user.id, user.name)}
-                          >
-                            Remove Account
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredUsers.map(user => {
+                      const isSelf = Number(user.id) === Number(currentUser?.id);
+                      const role = user.role === 'admin' ? 'admin' : 'user';
+                      return (
+                        <tr key={user.id}>
+                          <td className="col-id">#{user.id}</td>
+                          <td className="col-name">
+                            <div className="user-avatar-small">{user.name.charAt(0).toUpperCase()}</div>
+                            <strong>{user.name}</strong>
+                          </td>
+                          <td className="col-email">{user.email}</td>
+                          <td>
+                            <span style={{
+                              display: 'inline-block',
+                              padding: '2px 8px',
+                              borderRadius: '999px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              textTransform: 'uppercase',
+                              background: role === 'admin' ? '#dbeafe' : '#f1f5f9',
+                              color: role === 'admin' ? '#1d4ed8' : '#475569'
+                            }}>
+                              {role}
+                            </span>
+                          </td>
+                          <td className="col-date">
+                            {user.created_at ? new Date(user.created_at).toLocaleString() : 'N/A'}
+                          </td>
+                          <td className="col-actions">
+                            {isSelf ? (
+                              <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>Current Admin</span>
+                            ) : (
+                              <button
+                                className="delete-user-btn"
+                                onClick={() => handleDeleteUser(user.id, user.name)}
+                              >
+                                Remove Account
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -250,38 +284,37 @@ export default function AdminDashboard({ onExitAdmin }) {
           <div className="admin-table-container" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div className="table-header-bar">
               <div>
-                <h3>Custom Pin Drop & Map</h3>
+                <h3>Custom Pin Drop &amp; Map</h3>
                 <p className="table-sub">Paste Google link or coords to view on map</p>
               </div>
             </div>
 
-            {/* Input Form */}
             <form onSubmit={handleAddCustomPin} style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               <div>
                 <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', letterSpacing: '0.5px' }}>PIN TITLE</label>
-                <input 
-                  type="text" 
-                  className="admin-search-input" 
-                  style={{ width: '100%', marginTop: '0.2rem' }} 
-                  placeholder="e.g. Pokhara Branch" 
+                <input
+                  type="text"
+                  className="admin-search-input"
+                  style={{ width: '100%', marginTop: '0.2rem' }}
+                  placeholder="e.g. Pokhara Branch"
                   value={pinTitleInput}
                   onChange={e => setPinTitleInput(e.target.value)}
                 />
               </div>
               <div>
                 <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', letterSpacing: '0.5px' }}>GOOGLE LINK OR COORDS</label>
-                <input 
-                  type="text" 
-                  className="admin-search-input" 
-                  style={{ width: '100%', marginTop: '0.2rem' }} 
-                  placeholder="Paste URL or '27.7172, 85.3240'" 
+                <input
+                  type="text"
+                  className="admin-search-input"
+                  style={{ width: '100%', marginTop: '0.2rem' }}
+                  placeholder="Paste URL or '27.7172, 85.3240'"
                   value={mapInputText}
                   onChange={e => setMapInputText(e.target.value)}
                   required
                 />
               </div>
-              <button 
-                type="submit" 
+              <button
+                type="submit"
                 style={{
                   padding: '0.65rem',
                   fontWeight: 700,
@@ -294,11 +327,10 @@ export default function AdminDashboard({ onExitAdmin }) {
                   boxShadow: '0 2px 4px rgba(37,99,235,0.2)'
                 }}
               >
-                + Drop Pin & Focus Map
+                + Drop Pin &amp; Focus Map
               </button>
             </form>
 
-            {/* Embedded Live Leaflet Map Container */}
             <div style={{ width: '100%', height: '240px', borderRadius: '10px', overflow: 'hidden', border: '1px solid #cbd5e1' }}>
               <MapContainer center={activeMapCenter} zoom={13} style={{ width: '100%', height: '100%' }}>
                 <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
@@ -316,17 +348,16 @@ export default function AdminDashboard({ onExitAdmin }) {
               </MapContainer>
             </div>
 
-            {/* List of Dropped Pins */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '180px', overflowY: 'auto' }}>
               {customPins.map(pin => (
-                <div 
-                  key={pin.id} 
+                <div
+                  key={pin.id}
                   onClick={() => setActiveMapCenter([pin.lat, pin.lng])}
-                  style={{ 
-                    background: '#f8fafc', 
-                    border: '1px solid #e2e8f0', 
-                    padding: '0.65rem 0.85rem', 
-                    borderRadius: '8px', 
+                  style={{
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    padding: '0.65rem 0.85rem',
+                    borderRadius: '8px',
                     cursor: 'pointer',
                     display: 'flex',
                     justifyContent: 'space-between',
@@ -337,7 +368,7 @@ export default function AdminDashboard({ onExitAdmin }) {
                     <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b' }}>{pin.title}</div>
                     <div style={{ fontSize: '0.72rem', color: '#64748b' }}>{pin.address}</div>
                   </div>
-                  <button 
+                  <button
                     onClick={(e) => {
                       e.stopPropagation();
                       setCustomPins(prev => prev.filter(p => p.id !== pin.id));
@@ -349,9 +380,7 @@ export default function AdminDashboard({ onExitAdmin }) {
                 </div>
               ))}
             </div>
-
           </div>
-
         </div>
       </div>
     </div>

@@ -20,15 +20,15 @@ export default function Signin({ onSwitchToSignup, onLoginSuccess, onClose }) {
       const data = await res.json();
       if (data.status === 'success') {
         setStatus({ text: data.message || 'Signed in successfully!', isError: false });
-        if (onLoginSuccess) onLoginSuccess(data.user); // Passes user profile data up
+        if (onLoginSuccess) onLoginSuccess(data.user, data.token);
       } else {
         setStatus({ text: data.message || 'Invalid email or password.', isError: true });
       }
     } catch (err) {
       console.error('Fetch error:', err);
-      setStatus({ 
-        text: 'Failed to connect to the server. Check if XAMPP Apache is running.', 
-        isError: true 
+      setStatus({
+        text: 'Failed to connect to the server. Check if XAMPP Apache is running.',
+        isError: true
       });
     } finally {
       setLoading(false);
@@ -39,8 +39,6 @@ export default function Signin({ onSwitchToSignup, onLoginSuccess, onClose }) {
     <div className="modal-backdrop">
       <div className={`admin-console-card ${status.isError ? 'shake-error' : ''}`}>
         <div className="admin-card-inner">
-          
-          {/* Header & Close Action */}
           <div className="admin-badge-head">
             <span>WELCOME BACK</span>
             {onClose && (
@@ -52,14 +50,13 @@ export default function Signin({ onSwitchToSignup, onLoginSuccess, onClose }) {
 
           <h2>Sign In</h2>
           <p className="admin-desc">
-            Enter your credentials to access your dashboard workspace.
+            Enter your email and password to sign in as a user or administrator.
           </p>
 
-          {/* Response Message Banner */}
           {status.text && (
-            <div style={{ 
-              padding: '0.75rem 1rem', 
-              marginBottom: '1.25rem', 
+            <div style={{
+              padding: '0.75rem 1rem',
+              marginBottom: '1.25rem',
               color: status.isError ? '#991b1b' : '#166534',
               backgroundColor: status.isError ? '#fef2f2' : '#f0fdf4',
               border: `1px solid ${status.isError ? '#fecaca' : '#bbf7d0'}`,
@@ -74,29 +71,29 @@ export default function Signin({ onSwitchToSignup, onLoginSuccess, onClose }) {
           <form onSubmit={handleSignin} className="admin-form">
             <div className="form-field">
               <label>Email Address</label>
-              <input 
-                type="email" 
-                placeholder="name@example.com" 
-                value={email} 
-                onChange={e => setEmail(e.target.value)} 
-                required 
+              <input
+                type="email"
+                placeholder="name@example.com"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                required
               />
             </div>
 
             <div className="form-field">
               <label>Password</label>
-              <input 
-                type="password" 
-                placeholder="••••••••" 
-                value={password} 
-                onChange={e => setPassword(e.target.value)} 
-                required 
+              <input
+                type="password"
+                placeholder="••••••••"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                required
               />
             </div>
 
             <div className="admin-modal-buttons">
-              <button 
-                type="submit" 
+              <button
+                type="submit"
                 disabled={loading}
                 className="admin-submit-btn"
               >
@@ -105,17 +102,16 @@ export default function Signin({ onSwitchToSignup, onLoginSuccess, onClose }) {
             </div>
           </form>
 
-          {/* Mode Switcher */}
           <p style={{ marginTop: '1.5rem', textAlign: 'center', fontSize: '0.85rem', color: '#64748b' }}>
             Don't have an account?{' '}
-            <button 
-              type="button" 
+            <button
+              type="button"
               onClick={onSwitchToSignup}
-              style={{ 
-                background: 'none', 
-                border: 'none', 
-                color: '#2563eb', 
-                cursor: 'pointer', 
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#2563eb',
+                cursor: 'pointer',
                 fontWeight: '700',
                 fontSize: '0.85rem',
                 marginLeft: '0.25rem'
@@ -124,7 +120,6 @@ export default function Signin({ onSwitchToSignup, onLoginSuccess, onClose }) {
               Sign Up
             </button>
           </p>
-
         </div>
       </div>
     </div>

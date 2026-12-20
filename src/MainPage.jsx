@@ -276,11 +276,12 @@ function MainPageContent({
   initialRole = 'user', 
   onBackToLanding, 
   onOpenAdminModal, 
+  onOpenAdminDashboard,
   onOpenAuthModal, 
   currentUser, 
   onLogout 
 }) {
-  const [userRole, setUserRole] = useState(initialRole);
+  const userRole = currentUser?.role === 'admin' && initialRole === 'admin' ? 'admin' : 'user';
   const [selectedCity, setSelectedCity] = useState('Kathmandu');
   const [activeCategory, setActiveCategory] = useState(CATEGORIES[0]);
   
@@ -449,8 +450,6 @@ function MainPageContent({
         !renderedIds.has(place.id)
     );
   }, [userRole, customPlaces, listToRender]);
-
-  useEffect(() => setUserRole(initialRole), [initialRole]);
 
   useEffect(() => {
     const cityZone = NOC_CITY_ZONES[selectedCity] || 'category3';
@@ -866,7 +865,9 @@ function MainPageContent({
         </div>
         
         <div className="header-meta">
-          <button className="nav-ghost-btn" onClick={onBackToLanding}>Home</button>
+          <button className="nav-ghost-btn" onClick={onBackToLanding}>
+            {userRole === 'admin' ? 'Admin Dashboard' : 'Home'}
+          </button>
           
           {currentUser && userRole !== 'admin' && (
             <button 
@@ -889,7 +890,10 @@ function MainPageContent({
               >
                 ➕ Add Place
               </button>
-              <button className="inline-exit-btn" onClick={() => setUserRole('user')}>Exit</button>
+              {onOpenAdminDashboard && (
+                <button className="inline-exit-btn" onClick={onOpenAdminDashboard}>Dashboard</button>
+              )}
+              <button className="inline-exit-btn" onClick={onLogout}>Log Out</button>
             </div>
           ) : currentUser ? (
             <div className="admin-status-pill" style={{ background: '#f1f5f9', borderColor: '#cbd5e1', color: '#334155' }}>

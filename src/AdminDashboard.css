@@ -2,10 +2,13 @@
   width: 100vw;
   height: 100vh;
   background-color: #f8fafc;
+  color: #0f172a;
+  color-scheme: light;
+  text-align: left;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
 }
 
 .admin-dash-header {
@@ -30,6 +33,7 @@
   font-size: 1.15rem;
   font-weight: 700;
   color: #ffffff;
+  margin: 0;
 }
 
 .admin-dash-brand h2 span {
@@ -44,13 +48,14 @@
 
 .admin-dash-controls {
   display: flex;
+  align-items: center;
   gap: 0.75rem;
 }
 
 .refresh-btn {
   background: #1e293b;
-  color: #94a3b8;
-  border: 1px solid #334155;
+  color: #e2e8f0;
+  border: 1px solid #475569;
   padding: 0.5rem 0.85rem;
   border-radius: 6px;
   font-weight: 600;
@@ -94,13 +99,18 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.highlight-card {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
 }
 
 .metric-label {
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 800;
-  color: #64748b;
+  color: #475569;
   letter-spacing: 0.5px;
 }
 
@@ -110,9 +120,13 @@
   color: #0f172a;
 }
 
+.text-positive {
+  color: #16a34a;
+}
+
 .metric-sub {
-  font-size: 0.75rem;
-  color: #94a3b8;
+  font-size: 0.78rem;
+  color: #64748b;
 }
 
 .admin-table-container {
@@ -123,36 +137,50 @@
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  color: #0f172a;
 }
 
 .table-header-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 1rem;
 }
 
 .table-header-bar h3 {
   font-size: 1.1rem;
   font-weight: 700;
   color: #0f172a;
+  margin: 0;
 }
 
 .table-sub {
   font-size: 0.8rem;
   color: #64748b;
+  margin-top: 0.15rem;
 }
 
 .admin-search-input {
   width: 280px;
   background: #f8fafc;
+  color: #0f172a;
+  color-scheme: light;
   border: 1px solid #cbd5e1;
   padding: 0.6rem 0.9rem;
   border-radius: 8px;
   font-size: 0.85rem;
+  box-sizing: border-box;
   outline: none;
 }
-.admin-search-input:focus { border-color: #2563eb; background: #ffffff; }
+.admin-search-input::placeholder {
+  color: #64748b;
+}
+.admin-search-input:focus {
+  border-color: #2563eb;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
 
 .table-responsive {
   width: 100%;
@@ -166,11 +194,11 @@
 }
 
 .admin-user-table th {
-  background: #f8fafc;
+  background: #f1f5f9;
   padding: 0.75rem 1rem;
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 800;
-  color: #475569;
+  color: #334155;
   border-bottom: 1px solid #e2e8f0;
   letter-spacing: 0.5px;
 }
@@ -179,10 +207,16 @@
   padding: 0.9rem 1rem;
   border-bottom: 1px solid #f1f5f9;
   font-size: 0.88rem;
-  color: #334155;
+  color: #1e293b;
 }
 
-.col-id { font-weight: 700; color: #64748b; }
+.admin-user-table td strong {
+  color: #0f172a;
+}
+
+.col-id { font-weight: 700; color: #475569; }
+.col-email { color: #334155; }
+.col-date { color: #475569; font-size: 0.82rem; }
 
 .col-name {
   display: flex;
@@ -201,6 +235,7 @@
   justify-content: center;
   font-weight: 700;
   font-size: 0.8rem;
+  flex-shrink: 0;
 }
 
 .delete-user-btn {
@@ -218,7 +253,7 @@
 .admin-loading-state, .admin-error-state, .admin-empty-state {
   padding: 3rem;
   text-align: center;
-  color: #64748b;
+  color: #475569;
   font-size: 0.9rem;
 }
-.admin-error-state { color: #dc2626; }
+.admin-error-state { color: #dc2626; font-weight: 600; }

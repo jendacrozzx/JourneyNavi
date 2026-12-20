@@ -4,59 +4,114 @@ import MainPage from './MainPage.jsx';
 import Signin from './Signin.jsx';
 import Signup from './Signup.jsx';
 import AdminLoginModal from './AdminLoginModal.jsx';
-import AdminDashboard from './AdminDashboard.jsx'; // 1. Import Admin Dashboard
+import AdminDashboard from './AdminDashboard.jsx';
 
 export default function App() {
-  const [currentView, setCurrentView] = useState('landing'); 
-  const [userRole, setUserRole] = useState('user');
-  const [authMode, setAuthMode] = useState(null); 
+  const [currentView, setCurrentView] = useState('landing'); // 'landing' | 'main'
+  const [adminView, setAdminView] = useState('dashboard');   // 'dashboard' | 'workspace'
+  const [authMode, setAuthMode] = useState(null);            // 'signin' | 'signup' | null
   const [showAdminModal, setShowAdminModal] = useState(false);
-  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUser, setCurrentUser] = useState(null);      // { id, name, email, role }
+  const [authToken, setAuthToken] = useState(null);
 
-  const handleLoginSuccess = (userData) => {
+  // Derive role strictly from the authenticated user returned by the database
+  const userRole = currentUser?.role === 'admin' ? 'admin' : 'user';
+  const isAdmin = userRole === 'admin';
+
+  const handleLoginSuccess = (userData, token) => {
     setCurrentUser(userData);
-    setUserRole('user');
+    setAuthToken(token || null);
     setAuthMode(null);
-    setCurrentView('main');
+    setShowAdminModal(false);
+
+    if (userData?.role === 'admin') {
+      setAdminView('dashboard');
+    } else {
+      setCurrentView('main');
+    }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const tokenToRevoke = authToken;
     setCurrentUser(null);
-    setUserRole('user');
+    setAuthToken(null);
+    setAdminView('dashboard');
+    setShowAdminModal(false);
+    setCurrentView('landing');
+
+    if (tokenToRevoke) {
+      try {
+        await fetch('http://localhost/backend/auth.php', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenToRevoke}`,
+          },
+          body: JSON.stringify({ action: 'logout' }),
+        });
+      } catch {
+        // Ignore network errors during logout cleanup
+      }
+    }
   };
 
-  // 2. Render full Admin Dashboard Console when in admin mode
-  if (userRole === 'admin') {
-    return <AdminDashboard onExitAdmin={() => setUserRole('user')} />;
+  // Prevent normal signed-in users from ever opening the admin login modal
+  const handleOpenAdminModal = () => {
+    if (isAdmin) {
+      setAdminView('dashboard');
+      return;
+    }
+    if (!currentUser) {
+      setShowAdminModal(true);
+    }
+  };
+
+  // Render Admin Dashboard when an authenticated admin is on the dashboard view
+  if (isAdmin && adminView === 'dashboard') {
+    return (
+      <AdminDashboard
+        currentUser={currentUser}
+        authToken={authToken}
+        onOpenWorkspace={() => setAdminView('workspace')}
+        onLogout={handleLogout}
+      />
+    );
   }
 
   return (
     <>
-      {currentView === 'landing' ? (
-        <LandingPage 
-          onEnterApp={() => setCurrentView('main')} 
-          onOpenAdminModal={() => setShowAdminModal(true)}
+      {currentView === 'landing' && !isAdmin ? (
+        <LandingPage
+          onEnterApp={() => setCurrentView('main')}
+          onOpenAdminModal={handleOpenAdminModal}
           onOpenAuthModal={() => setAuthMode('signin')}
           currentUser={currentUser}
           onLogout={handleLogout}
         />
       ) : (
-        <MainPage 
-          initialRole={userRole} 
-          onBackToLanding={() => setCurrentView('landing')} 
-          onOpenAdminModal={() => setShowAdminModal(true)}
+        <MainPage
+          initialRole={userRole}
+          onBackToLanding={() => {
+            if (isAdmin) {
+              setAdminView('dashboard');
+            } else {
+              setCurrentView('landing');
+            }
+          }}
+          onOpenAdminModal={handleOpenAdminModal}
+          onOpenAdminDashboard={() => setAdminView('dashboard')}
           onOpenAuthModal={() => setAuthMode('signin')}
           currentUser={currentUser}
           onLogout={handleLogout}
         />
       )}
 
-      {/* Auth Modal */}
+      {/* Unified Sign In / Sign Up Modal */}
       {authMode && (
         <div className="modal-backdrop" onClick={() => setAuthMode(null)}>
           <div className="clean-modal-card" onClick={e => e.stopPropagation()}>
-            <button 
-              className="close-x-btn" 
+            <button
+              className="close-x-btn"
               onClick={() => setAuthMode(null)}
               aria-label="Close modal"
             >
@@ -64,14 +119,14 @@ export default function App() {
             </button>
 
             {authMode === 'signin' ? (
-              <Signin 
-                onSwitchToSignup={() => setAuthMode('signup')} 
+              <Signin
+                onSwitchToSignup={() => setAuthMode('signup')}
                 onLoginSuccess={handleLoginSuccess}
                 onClose={() => setAuthMode(null)}
               />
             ) : (
-              <Signup 
-                onSwitchToSignin={() => setAuthMode('signin')} 
+              <Signup
+                onSwitchToSignin={() => setAuthMode('signin')}
                 onClose={() => setAuthMode(null)}
               />
             )}
@@ -79,14 +134,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Admin Login Modal */}
-      {showAdminModal && (
-        <AdminLoginModal 
-          onClose={() => setShowAdminModal(false)} 
-          onAdminSuccess={() => {
-            setUserRole('admin');
-            setShowAdminModal(false);
-          }} 
+      {/* Database-backed Admin Login Modal (only available when signed out) */}
+      {showAdminModal && !currentUser && (
+        <AdminLoginModal
+          onClose={() => setShowAdminModal(false)}
+          onAdminSuccess={handleLoginSuccess}
         />
       )}
     </>

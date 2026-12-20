@@ -297,6 +297,9 @@ html, body, #root {
 
 .admin-console-card {
   background: #ffffff;
+  color: #0f172a;
+  color-scheme: light;
+  text-align: left;
   width: 100%;
   max-width: 440px;
   border-radius: 20px;
@@ -386,13 +389,14 @@ html, body, #root {
   padding: 0.85rem 1rem;
   border-radius: 10px;
   font-size: 0.95rem;
-  color: #1e293b;
+  color: #0f172a;
+  color-scheme: light;
   outline: none;
   transition: all 0.2s ease;
 }
 
 .admin-form .form-field input::placeholder {
-  color: #94a3b8;
+  color: #64748b;
 }
 
 .admin-form .form-field input:focus { 
