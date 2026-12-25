@@ -52,36 +52,12 @@ export default function AdminLoginModal({ onClose, onAdminSuccess }) {
             Sign in with your administrator email and password verified against the MySQL database.
           </p>
 
-          <div style={{
-            background: '#eff6ff',
-            border: '1px solid #bfdbfe',
-            borderRadius: '10px',
-            padding: '0.75rem 0.95rem',
-            marginBottom: '1.15rem',
-            fontSize: '0.86rem',
-            lineHeight: 1.55,
-            color: '#334155',
-            textAlign: 'left'
-          }}>
-            <div style={{
-              fontWeight: 800,
-              color: '#1d4ed8',
-              fontSize: '0.72rem',
-              letterSpacing: '0.6px',
-              marginBottom: '0.2rem'
-            }}>
-              DEMO ADMIN CREDENTIALS
-            </div>
-            <div>Email: <strong style={{ color: '#0f172a' }}>admin@gmail.com</strong></div>
-            <div>Password: <strong style={{ color: '#0f172a' }}>admin123</strong></div>
-          </div>
-
           <form onSubmit={handleAdminAuth} className="admin-form">
             <div className={`form-field ${errorMessage ? 'shake-error' : ''}`}>
-              <label>Admin Email (admin@gmail.com)</label>
+              <label>Admin Email</label>
               <input
                 type="email"
-                placeholder="admin@gmail.com"
+                placeholder="name@example.com"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
                 autoFocus
@@ -90,10 +66,10 @@ export default function AdminLoginModal({ onClose, onAdminSuccess }) {
             </div>
 
             <div className={`form-field ${errorMessage ? 'shake-error' : ''}`}>
-              <label>Password (admin123)</label>
+              <label>Password</label>
               <input
                 type="password"
-                placeholder="Enter admin123"
+                placeholder="Enter password"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 required

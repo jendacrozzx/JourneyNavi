@@ -1,25 +1,54 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
-// @ts-ignore
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
+import markerIcon from 'leaflet/dist/images/marker-icon.png';
+import markerShadow from 'leaflet/dist/images/marker-shadow.png';
 import './AdminDashboard.css';
 
-// Dynamically inject Leaflet CSS into document head to prevent VS Code import errors
-if (typeof document !== 'undefined' && !document.getElementById('leaflet-css')) {
-  const link = document.createElement('link');
-  link.id = 'leaflet-css';
-  link.rel = 'stylesheet';
-  link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-  document.head.appendChild(link);
-}
-
-// Fix default Leaflet marker icon asset paths
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
-  iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
-  iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
+  iconRetinaUrl: markerIcon2x,
+  iconUrl: markerIcon,
+  shadowUrl: markerShadow,
 });
+
+const PIN_STORAGE_KEY = 'bca_admin_places';
+const PIN_CATEGORIES = [
+  { id: 'lodging', label: 'Stays & Hotels' },
+  { id: 'gas', label: 'Gas Stations' },
+  { id: 'hospital', label: 'Hospitals' },
+  { id: 'supermarket', label: 'Supermarkets' },
+  { id: 'cafe', label: 'Cafes' },
+  { id: 'restaurant', label: 'Restaurants' }
+];
+
+function loadSavedPins() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(PIN_STORAGE_KEY) || '[]');
+    if (!Array.isArray(saved)) return [];
+    return saved
+      .filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)))
+      .map((p) => ({
+        ...p,
+        id: p.id || `custom_admin_${Date.now()}`,
+        name: p.name || p.title || 'Custom Pin',
+        category: p.category || 'lodging',
+        isCustom: true
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function savePins(pins) {
+  try {
+    window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(pins));
+  } catch {
+    // Ignore storage errors (private mode / full storage)
+  }
+}
 
 // Helper component to fly the map smoothly to the pasted location
 function MapFlyTo({ center }) {
@@ -63,13 +92,20 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
   const [searchTerm, setSearchTerm] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Custom Map Pin States
-  const [customPins, setCustomPins] = useState([
-    { id: 1, title: 'Kathmandu Hub (Default)', address: 'Lat: 27.7172, Lng: 85.3240', lat: 27.7172, lng: 85.3240 }
-  ]);
+  // Custom map pins shared with the admin workspace via localStorage
+  const [pins, setPins] = useState(() => loadSavedPins());
   const [pinTitleInput, setPinTitleInput] = useState('');
+  const [pinCategory, setPinCategory] = useState('lodging');
   const [mapInputText, setMapInputText] = useState('');
   const [activeMapCenter, setActiveMapCenter] = useState([27.7172, 85.3240]);
+
+  const updatePins = (updater) => {
+    setPins((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      savePins(next);
+      return next;
+    });
+  };
 
   const API_URL = 'http://localhost/backend/admin_get_users.php';
 
@@ -86,7 +122,7 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
       } else {
         setErrorMessage(data.message || 'Failed to fetch users.');
       }
-    } catch (err) {
+    } catch {
       setErrorMessage('Could not connect to backend server. Check if XAMPP Apache is running.');
     } finally {
       setLoading(false);
@@ -115,7 +151,7 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
       } else {
         alert(data.message || 'Error deleting user.');
       }
-    } catch (err) {
+    } catch {
       alert('Network error while deleting user.');
     }
   };
@@ -128,16 +164,20 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
       return;
     }
 
-    const title = pinTitleInput.trim() || `Custom Pin #${customPins.length + 1}`;
+    const name = pinTitleInput.trim() || `Custom Pin #${pins.length + 1}`;
     const newPin = {
-      id: Date.now(),
-      title,
+      id: `custom_admin_${Date.now()}`,
+      name,
       address: `Lat: ${coords.lat.toFixed(4)}, Lng: ${coords.lng.toFixed(4)}`,
+      category: pinCategory,
       lat: coords.lat,
-      lng: coords.lng
+      lng: coords.lng,
+      googleMapsUrl: /^https?:\/\//i.test(mapInputText.trim()) ? mapInputText.trim() : '',
+      isCustom: true,
+      createdAt: new Date().toISOString()
     };
 
-    setCustomPins(prev => [newPin, ...prev]);
+    updatePins(prev => [newPin, ...prev]);
     setActiveMapCenter([coords.lat, coords.lng]);
     setPinTitleInput('');
     setMapInputText('');
@@ -183,8 +223,8 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
           </div>
           <div className="metric-card">
             <span className="metric-label">CUSTOM ADMIN PINS</span>
-            <div className="metric-value">{customPins.length}</div>
-            <span className="metric-sub">Active map markers</span>
+            <div className="metric-value">{pins.length}</div>
+            <span className="metric-sub">Saved in this browser</span>
           </div>
           <div className="metric-card highlight-card">
             <span className="metric-label">SYSTEM STATUS</span>
@@ -285,21 +325,32 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
             <div className="table-header-bar">
               <div>
                 <h3>Custom Pin Drop &amp; Map</h3>
-                <p className="table-sub">Paste Google link or coords to view on map</p>
+                <p className="table-sub">Saved pins also appear in the admin map workspace</p>
               </div>
             </div>
 
             <form onSubmit={handleAddCustomPin} style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               <div>
-                <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', letterSpacing: '0.5px' }}>PIN TITLE</label>
+                <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', letterSpacing: '0.5px' }}>PLACE NAME</label>
                 <input
                   type="text"
                   className="admin-search-input"
                   style={{ width: '100%', marginTop: '0.2rem' }}
-                  placeholder="e.g. Pokhara Branch"
+                  placeholder="e.g. Lakeside View Hotel"
                   value={pinTitleInput}
                   onChange={e => setPinTitleInput(e.target.value)}
                 />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', letterSpacing: '0.5px' }}>CATEGORY</label>
+                <select
+                  className="admin-search-input"
+                  style={{ width: '100%', marginTop: '0.2rem' }}
+                  value={pinCategory}
+                  onChange={e => setPinCategory(e.target.value)}
+                >
+                  {PIN_CATEGORIES.map(cat => <option key={cat.id} value={cat.id}>{cat.label}</option>)}
+                </select>
               </div>
               <div>
                 <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', letterSpacing: '0.5px' }}>GOOGLE LINK OR COORDS</label>
@@ -327,19 +378,22 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
                   boxShadow: '0 2px 4px rgba(37,99,235,0.2)'
                 }}
               >
-                + Drop Pin &amp; Focus Map
+                + Save Pin &amp; Focus Map
               </button>
             </form>
 
             <div style={{ width: '100%', height: '240px', borderRadius: '10px', overflow: 'hidden', border: '1px solid #cbd5e1' }}>
               <MapContainer center={activeMapCenter} zoom={13} style={{ width: '100%', height: '100%' }}>
-                <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+                <TileLayer
+                  attribution='&copy; OpenStreetMap contributors'
+                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                />
                 <MapFlyTo center={activeMapCenter} />
-                {customPins.map(pin => (
+                {pins.map(pin => (
                   <Marker key={pin.id} position={[pin.lat, pin.lng]}>
                     <Popup>
                       <div style={{ fontSize: '0.8rem', color: '#1e293b' }}>
-                        <strong>{pin.title}</strong>
+                        <strong>{pin.name}</strong>
                         <div style={{ fontSize: '0.7rem', color: '#64748b' }}>{pin.address}</div>
                       </div>
                     </Popup>
@@ -349,7 +403,11 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '180px', overflowY: 'auto' }}>
-              {customPins.map(pin => (
+              {pins.length === 0 ? (
+                <div style={{ fontSize: '0.75rem', color: '#64748b', padding: '0.4rem 0' }}>
+                  No custom pins saved yet.
+                </div>
+              ) : pins.map(pin => (
                 <div
                   key={pin.id}
                   onClick={() => setActiveMapCenter([pin.lat, pin.lng])}
@@ -365,13 +423,13 @@ export default function AdminDashboard({ currentUser, authToken, onOpenWorkspace
                   }}
                 >
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b' }}>{pin.title}</div>
+                    <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b' }}>{pin.name}</div>
                     <div style={{ fontSize: '0.72rem', color: '#64748b' }}>{pin.address}</div>
                   </div>
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      setCustomPins(prev => prev.filter(p => p.id !== pin.id));
+                      updatePins(prev => prev.filter(p => p.id !== pin.id));
                     }}
                     style={{ background: '#fee2e2', color: '#dc2626', border: 'none', padding: '3px 8px', fontSize: '0.65rem', borderRadius: '4px', cursor: 'pointer' }}
                   >

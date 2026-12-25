@@ -1,47 +1,65 @@
-// src/components/WeatherWidget.jsx
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 
-const WeatherWidget = ({ latitude = 27.71, longitude = 85.32, locationName = "Kathmandu" }) => {
+const WeatherWidget = ({ latitude = 27.71, longitude = 85.32, locationName = 'Kathmandu' }) => {
   const [weather, setWeather] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
     const fetchWeather = async () => {
+      setLoading(true);
       try {
         const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,wind_speed_10m&timezone=auto`;
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error(`Open-Meteo returned ${response.status}`);
         const data = await response.json();
-        setWeather(data.current);
+        if (active) setWeather(data.current || null);
       } catch (error) {
-        console.error("Error fetching weather data:", error);
+        if (error.name !== 'AbortError') {
+          console.error('Weather fetch failed:', error);
+        }
+        if (active) setWeather(null);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
     fetchWeather();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [latitude, longitude]);
 
+  const boxStyle = {
+    padding: '16px 18px',
+    background: '#f8fafc',
+    border: '1px solid #dbeafe',
+    borderRadius: '10px',
+    textAlign: 'center'
+  };
+
   if (loading) {
-    return <div className="p-4 bg-white rounded-xl shadow animate-pulse">Loading weather...</div>;
+    return <div style={boxStyle}>Loading weather for {locationName}...</div>;
   }
-  
+
   if (!weather) {
-    return <div className="p-4 bg-white rounded-xl shadow text-red-500">Failed to load weather.</div>;
+    return <div style={{ ...boxStyle, color: '#b91c1c' }}>Weather is not available right now.</div>;
   }
 
   return (
-    <div className="p-5 bg-blue-50 rounded-xl shadow-sm border border-blue-100">
-      <h3 className="text-lg font-bold text-blue-900 mb-2">Current Weather in {locationName}</h3>
-      <div className="flex items-center justify-between">
-        <div className="text-4xl font-extrabold text-blue-600">
-          {weather.temperature_2m}°C
-        </div>
-        <div className="text-sm text-blue-800 text-right">
-          <p className="font-semibold">Wind Speed</p>
-          <p>{weather.wind_speed_10m} km/h</p>
-        </div>
+    <div style={boxStyle}>
+      <h3 style={{ margin: '0 0 8px', fontSize: '0.95rem', color: '#1e3a8a' }}>
+        Current Weather in {locationName}
+      </h3>
+      <div style={{ fontSize: '1.55rem', fontWeight: 700, color: '#1d4ed8', lineHeight: 1.2 }}>
+        {weather.temperature_2m}°C
       </div>
+      <p style={{ margin: '6px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+        Wind speed: {weather.wind_speed_10m} km/h
+      </p>
     </div>
   );
 };

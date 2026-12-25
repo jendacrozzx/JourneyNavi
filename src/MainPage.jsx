@@ -498,7 +498,7 @@ function MainPageContent({
   const handleDeleteAdminCustomPlace = (placeId) => {
     const place = customPlaces.find((item) => item.id === placeId);
     if (!place) return;
-    if (typeof window !== 'undefined' && !window.confirm(`Delete \"${place.name}\" from admin locations?`)) return;
+    if (typeof window !== 'undefined' && !window.confirm(`Delete "${place.name}" from admin locations?`)) return;
     setCustomPlaces((prev) => prev.filter((place) => place.id !== placeId));
     setPlaces((prev) => prev.filter((place) => place.id !== placeId));
     setSavedPlaces((prev) => prev.filter((place) => place.id !== placeId));
@@ -1255,6 +1255,26 @@ function MainPageContent({
                     className="editorial-input"
                     style={{ width: '90px' }}
                   />
+                </div>
+              )}
+
+              {vehicleType === 'ride_hailing' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px', padding: '8px 10px', background: '#f8fafc', borderRadius: '6px' }}>
+                  <div style={{ flex: 1 }}>
+                    <span className="micro-label" style={{ display: 'block' }}>Ride service</span>
+                    <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                      {rideService === 'pathao' ? 'Base Rs. 60 + Rs. 35 per km' : 'Base Rs. 70 + Rs. 45 per km'}
+                    </span>
+                  </div>
+                  <select
+                    value={rideService}
+                    onChange={(e) => setRideService(e.target.value)}
+                    className="editorial-select"
+                    style={{ width: '110px' }}
+                  >
+                    <option value="pathao">Pathao</option>
+                    <option value="indrive">inDrive</option>
+                  </select>
                 </div>
               )}
 

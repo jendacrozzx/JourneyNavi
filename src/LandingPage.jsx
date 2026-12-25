@@ -74,8 +74,8 @@ export default function LandingPage({
         </h1>
 
         <p className="hero-subtitle">
-          An intuitive routing and spatial discovery platform built on OpenStreetMap networks
-          and OSRM matrices. Plan trips, calculate expenses, and explore locations effortlessly.
+          A map-based trip planner for Nepal built on OpenStreetMap and OSRM. Search nearby
+          places, draw road routes, estimate costs in NPR and check the weather in one place.
         </p>
 
         {/* Hero Actions */}
@@ -89,18 +89,18 @@ export default function LandingPage({
         <div className="architectural-grid">
           <div className="grid-item">
             <div className="grid-item-icon">🌍</div>
-            <h3>Live OSM Nodes</h3>
-            <p>Instantly search hotels, gas stations, hospitals, and cafes within your target radius.</p>
+            <h3>Nearby Places</h3>
+            <p>Search hotels, fuel pumps, hospitals, supermarkets and cafes within 10 km of your starting point.</p>
           </div>
           <div className="grid-item">
             <div className="grid-item-icon">🗺️</div>
-            <h3>OSRM Routing</h3>
-            <p>Get precise turn-by-turn driving polylines, exact travel distances, and durations.</p>
+            <h3>Route &amp; Distance</h3>
+            <p>Draw the road route with OSRM and see the distance and travel time for your chosen mode.</p>
           </div>
           <div className="grid-item">
             <div className="grid-item-icon">💰</div>
-            <h3>Trip Budgeting</h3>
-            <p>Calculate estimated fuel consumption and expenses dynamically against your budget.</p>
+            <h3>Trip Budget</h3>
+            <p>Estimate fuel or ride fare, add stay and food costs, and compare them against your budget.</p>
           </div>
         </div>
       </main>
