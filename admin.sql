@@ -1,0 +1,4 @@
+-- Local Demo Admin Account (currently seeded in journeynavi_db):
+--   Email:    admin@gmail.com
+--   Password: admin123 
+--   Role:     admin
