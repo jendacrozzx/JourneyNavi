@@ -1,109 +1,36 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, ZoomControl, useMap } from 'react-leaflet';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
 import './App.css';
-
-import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
-import markerIcon from 'leaflet/dist/images/marker-icon.png';
-import markerShadow from 'leaflet/dist/images/marker-shadow.png';
 
 // Components
 import WeatherWidget from './components/WeatherWidget';
 import { PackingList } from './components/PackingList';
+import FuelPricePanel from './components/FuelPricePanel';
+import JourneyMap from './components/JourneyMap';
+import BudgetReport from './components/BudgetReport';
 
-delete L.Icon.Default.prototype._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconUrl: markerIcon,
-  iconRetinaUrl: markerIcon2x,
-  shadowUrl: markerShadow,
-});
+// Data and helpers
+import { CITIES, CATEGORIES } from './data/places';
+import { clampNumber, normalizePlaceText, parseGoogleMapsInput } from './utils/geo';
+import { safeStorageGet, safeStorageSet, getUserStorageKey } from './utils/storage';
+import {
+  DEFAULT_BUDGETS,
+  BUDGET_FIELDS,
+  calculateTotalBudget,
+  calculateTotalSpent,
+  calculateTotalEstimatedCost
+} from './utils/budget';
+import { calculateItineraryTotals, appendJourneyReport } from './utils/journey';
+import {
+  DEFAULT_BIKE_EFFICIENCY,
+  DEFAULT_FUEL_PRICE,
+  calculateTravelEstimate,
+  getDefaultEfficiency
+} from './utils/fuel';
 
-const originIcon = new L.Icon({
-  iconUrl: markerIcon,
-  shadowUrl: markerShadow,
-  iconSize: [25, 41],
-  iconAnchor: [12, 41],
-  popupAnchor: [1, -34],
-  shadowSize: [41, 41]
-});
+// Services (external APIs)
+import { searchNearbyPlaces } from './services/places';
+import { fetchRoadRoute } from './services/routing';
 
-const CITIES = {
-  Kathmandu: { lat: 27.6966, lng: 85.3591, name: "Kathmandu" },
-  Pokhara: { lat: 28.2096, lng: 83.9856, name: "Pokhara" },
-  Chitwan: { lat: 27.6833, lng: 84.3333, name: "Chitwan" },
-  Lumbini: { lat: 27.4840, lng: 83.2760, name: "Lumbini" }
-};
-
-const CATEGORIES = [
-  { id: 'lodging', label: 'Stays & Hotels', singular: 'Stay', icon: '🏨', tags: ['"tourism"="hotel"', '"tourism"="motel"', '"amenity"="hotel"'] },
-  { id: 'gas', label: 'Gas Stations', singular: 'Gas Station', icon: '⛽', tags: ['"amenity"="fuel"', '"shop"="fuel"'] },
-  { id: 'hospital', label: 'Hospitals', singular: 'Hospital', icon: '🏥', tags: ['"amenity"="hospital"', '"amenity"="clinic"'] },
-  { id: 'supermarket', label: 'Supermarkets', singular: 'Supermarket', icon: '🛒', tags: ['"shop"="supermarket"', '"shop"="mall"'] },
-  { id: 'cafe', label: 'Cafes', singular: 'Cafe', icon: '☕', tags: ['"amenity"="cafe"', '"amenity"="coffee_shop"'] },
-  { id: 'restaurant', label: 'Restaurants', singular: 'Restaurant', icon: '🍽️', tags: ['"amenity"="restaurant"', '"amenity"="fast_food"'] }
-];
-
-// Nepal Oil Corporation (NOC) official website links (redirect only, no live scraping/fetch).
-const NOC_OFFICIAL_URLS = {
-  petrol: 'https://www.noc.org.np/fuel-prices/petrol',
-  diesel: 'https://www.noc.org.np/fuel-prices/diesel'
-};
-
-function safeStorageGet(key, fallback = null) {
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw === null ? fallback : JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-
-function safeStorageSet(key, value) {
-  if (typeof window === 'undefined') return false;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function clampNumber(value, min = 0, max = Number.MAX_SAFE_INTEGER) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return min;
-  return Math.min(max, Math.max(min, number));
-}
-
-function normalizePlaceText(value = '') {
-  return value.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function MapViewController({ center, zoom, activePlace }) {
-  const map = useMap();
-  useEffect(() => {
-    if (center) {
-      const targetCenter = activePlace ? [center[0], center[1] - 0.01] : center;
-      map.flyTo(targetCenter, zoom, { duration: 1.5 });
-    }
-  }, [center, zoom, activePlace, map]);
-  return null;
-}
-
-function MapResizeHandler() {
-  const map = useMap();
-  useEffect(() => {
-    const refresh = () => map.invalidateSize({ pan: false });
-    const timer = window.setTimeout(refresh, 150);
-    window.addEventListener('resize', refresh);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('resize', refresh);
-    };
-  }, [map]);
-  return null;
-}
 
 function MainPageContent({ 
   initialRole = 'user', 
@@ -129,18 +56,14 @@ function MainPageContent({
   const [locationStatus, setLocationStatus] = useState('Use Current GPS');
   
   // High Budget Allocation State (Increased Upper Limits)
-  const [budgets, setBudgets] = useState({ 
-    transport: 10000, 
-    accommodation: 30000, 
-    foodAndActivities: 20000 
-  });
+  const [budgets, setBudgets] = useState({ ...DEFAULT_BUDGETS });
   
   // Fuel Rate State (user-editable; official NOC site link provided for checking latest rates)
   const [fuelType, setFuelType] = useState('petrol'); // 'petrol' | 'diesel'
-  const [fuelPrice, setFuelPrice] = useState(200);
+  const [fuelPrice, setFuelPrice] = useState(DEFAULT_FUEL_PRICE);
   const [vehicleType, setVehicleType] = useState('bike');
   const [rideService, setRideService] = useState('pathao');
-  const [fuelEfficiency, setFuelEfficiency] = useState(35);
+  const [fuelEfficiency, setFuelEfficiency] = useState(DEFAULT_BIKE_EFFICIENCY);
 
   // Multi-Stop Itinerary State
   const [itinerary, setItinerary] = useState([]);
@@ -192,16 +115,10 @@ function MainPageContent({
     };
   }, []);
 
-  const totalBudget = useMemo(() => 
-    budgets.transport + budgets.accommodation + budgets.foodAndActivities, 
-  [budgets]);
+  const totalBudget = useMemo(() => calculateTotalBudget(budgets), [budgets]);
 
   // Calculate Running Costs
-  const totalSpent = useMemo(() => itinerary.reduce((acc, stop) => ({
-    transport: acc.transport + (stop.info?.transitCost || 0),
-    accommodation: acc.accommodation + (stop.spend?.accommodation || 0),
-    foodAndActivities: acc.foodAndActivities + (stop.spend?.foodAndActivities || 0)
-  }), { transport: 0, accommodation: 0, foodAndActivities: 0 }), [itinerary]);
+  const totalSpent = useMemo(() => calculateTotalSpent(itinerary), [itinerary]);
 
   const listToRender = useMemo(() => {
     const source = viewingSaved ? savedPlaces : places;
@@ -229,7 +146,7 @@ function MainPageContent({
 
   useEffect(() => {
     if (currentUser) {
-      const userKey = `journey_saved_${currentUser.email || currentUser.id || 'user'}`;
+      const userKey = getUserStorageKey('journey_saved', currentUser);
       const saved = safeStorageGet(userKey, []);
       setSavedPlaces(Array.isArray(saved) ? saved : []);
     } else {
@@ -240,9 +157,9 @@ function MainPageContent({
 
   useEffect(() => {
     if (currentUser) {
-      const userKey = `journey_saved_${currentUser.email || currentUser.id || 'user'}`;
+      const userKey = getUserStorageKey('journey_saved', currentUser);
       safeStorageSet(userKey, savedPlaces);
-      const journeyKey = `journey_journeys_${currentUser.email || currentUser.id || 'user'}`;
+      const journeyKey = getUserStorageKey('journey_journeys', currentUser);
       const storedJourneys = safeStorageGet(journeyKey, []);
       setSavedJourneyCount(Array.isArray(storedJourneys) ? storedJourneys.length : 0);
     } else {
@@ -279,100 +196,17 @@ function MainPageContent({
     const origin = userLocation || [CITIES[selectedCity].lat, CITIES[selectedCity].lng];
     setMapCenter(origin);
 
-    const distanceKm = (lat1, lng1, lat2, lng2) => {
-      const toRad = (value) => (value * Math.PI) / 180;
-      const R = 6371;
-      const dLat = toRad(lat2 - lat1);
-      const dLng = toRad(lng2 - lng1);
-      const a =
-        Math.sin(dLat / 2) ** 2 +
-        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    };
-
     try {
-      const adminPlaces = customPlaces
-        .filter((p) => p.category === activeCategory.id)
-        .filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)))
-        .map((p) => ({
-          ...p,
-          distanceKm: distanceKm(origin[0], origin[1], Number(p.lat), Number(p.lng))
-        }))
-        .filter((p) => p.distanceKm <= 10);
+      const mergedPlaces = await searchNearbyPlaces({
+        category: activeCategory,
+        origin,
+        cityName: selectedCity,
+        customPlaces,
+        signal: searchController.signal
+      });
+      setPlaces(mergedPlaces);
 
-      const radius = 10000;
-      const tagQueries = activeCategory.tags
-        .map((tag) => `nwr[${tag}](around:${radius},${origin[0]},${origin[1]});`)
-        .join('');
-      const overpassQuery = `[out:json][timeout:20];(${tagQueries});out center tags;`;
-
-      let realPlaces = [];
-      const apiEndpoints = [
-        'https://overpass-api.de/api/interpreter',
-        'https://overpass.kumi.systems/api/interpreter'
-      ];
-
-      let success = false;
-      for (const endpoint of apiEndpoints) {
-        try {
-          const response = await fetch(`${endpoint}?data=${encodeURIComponent(overpassQuery)}`, { signal: searchController.signal, headers: { Accept: 'application/json' } });
-          if (!response.ok) continue;
-
-          const data = await response.json();
-          if (Array.isArray(data?.elements)) {
-            realPlaces = data.elements
-              .map((el) => ({
-                id: `osm_${el.type}_${el.id}`,
-                name: el.tags?.name || activeCategory.singular || activeCategory.label,
-                address:
-                  el.tags?.['addr:full'] ||
-                  [el.tags?.['addr:housenumber'], el.tags?.['addr:street']]
-                    .filter(Boolean)
-                    .join(' ') ||
-                  `${selectedCity} Area`,
-                lat: Number(el.lat ?? el.center?.lat),
-                lng: Number(el.lon ?? el.center?.lon)
-              }))
-              .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
-              .map((p) => ({
-                ...p,
-                distanceKm: distanceKm(origin[0], origin[1], p.lat, p.lng)
-              }))
-              .filter((p) => p.distanceKm <= 10);
-
-            success = true;
-            break;
-          }
-        } catch (err) {
-          if (err?.name === 'AbortError') throw err;
-          console.warn(`Overpass mirror offline: ${endpoint}`, err);
-        }
-      }
-
-      if (!success) {
-        throw new Error('Live place search services are temporarily unavailable.');
-      }
-
-      const merged = [...adminPlaces, ...realPlaces].reduce((acc, place) => {
-        const duplicate = acc.some((existing) => {
-          const sameName =
-            normalizePlaceText(existing.name) === normalizePlaceText(place.name) &&
-            place.name &&
-            existing.name;
-          const nearSamePin =
-            Number.isFinite(place.lat) &&
-            Number.isFinite(existing.lat) &&
-            distanceKm(existing.lat, existing.lng, place.lat, place.lng) < 0.08;
-          return sameName || nearSamePin;
-        });
-        if (!duplicate) acc.push(place);
-        return acc;
-      }, []);
-
-      merged.sort((a, b) => (a.distanceKm || 999) - (b.distanceKm || 999));
-      setPlaces(merged.slice(0, 40));
-
-      if (merged.length === 0) {
+      if (mergedPlaces.length === 0) {
         setApiError(`No ${activeCategory.label.toLowerCase()} found within 10 km of ${selectedCity}.`);
       }
     } catch (err) {
@@ -394,31 +228,6 @@ function MainPageContent({
     setStopSpend({ accommodation: 0, foodAndActivities: 0 });
     setShowTransitModal(true);
   }, []);
-
-  // Helper: Extract coordinates from Google Maps URLs or raw "lat,lng".
-  const parseGoogleMapsInput = (input) => {
-    if (!input) return null;
-
-    const patterns = [
-      /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
-      /[?&](?:q|ll)=(-?\d+(?:\.\d+)?)[, ]+(-?\d+(?:\.\d+)?)/,
-      /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
-      /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/
-    ];
-
-    for (const pattern of patterns) {
-      const match = input.match(pattern);
-      if (match) {
-        const lat = Number.parseFloat(match[1]);
-        const lng = Number.parseFloat(match[2]);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          return { lat, lng };
-        }
-      }
-    }
-
-    return null;
-  };
 
   const handleAddAdminCustomPlace = () => {
     setAdminFormError('');
@@ -528,44 +337,26 @@ function MainPageContent({
     setMapCenter(destination);
     setMapZoom(15);
 
-    const routeServer = vehicleType === 'cycle' ? 'https://routing.openstreetmap.de/routed-bike' : vehicleType === 'running' ? 'https://routing.openstreetmap.de/routed-foot' : 'https://routing.openstreetmap.de/routed-car';
-
     try {
-      const coordinates = `${origin[1]},${origin[0]};${destination[1]},${destination[0]}`;
-      const url = `${routeServer}/route/v1/driving/${coordinates}?overview=full&geometries=geojson`;
-      const res = await fetch(url, { signal: routeController.signal, headers: { Accept: 'application/json' } });
-      if (!res.ok) throw new Error(`Routing service returned HTTP ${res.status}.`);
-      const data = await res.json();
-      if (!data.routes?.[0]) throw new Error(data.message || 'No route was found between the selected locations.');
-
-      const route = data.routes[0];
-      const routeGeometry = route.geometry?.coordinates?.map((c) => [c[1], c[0]]) || [];
-      const distKm = Number(route.distance || 0) / 1000;
-      let durationMins = Math.max(1, Math.round(Number(route.duration || 0) / 60));
-      let transitCost = 0;
-      let transitLabel = '';
-      let extraStats = null;
-
-      if (vehicleType === 'bike') {
-        transitCost = Math.round((distKm / clampNumber(fuelEfficiency, 1, 1000)) * Math.max(0, fuelPrice));
-        transitLabel = `Personal Bike • ${fuelType.toUpperCase()} @ Rs.${Number(fuelPrice).toFixed(1)}/L`;
-      } else if (vehicleType === 'car') {
-        transitCost = Math.round((distKm / clampNumber(fuelEfficiency, 1, 1000)) * Math.max(0, fuelPrice));
-        transitLabel = `Personal Car • ${fuelType.toUpperCase()} @ Rs.${Number(fuelPrice).toFixed(1)}/L`;
-      } else if (vehicleType === 'running') {
-        durationMins = Math.max(1, Math.round(distKm * 6));
-        transitLabel = 'Walking / Running Route';
-        extraStats = `~${Math.round(distKm * 65)} kcal`;
-      } else if (vehicleType === 'cycle') {
-        durationMins = Math.max(1, Math.round((distKm / 15) * 60));
-        transitLabel = 'Bicycle • zero fuel cost';
-      } else {
-        const base = rideService === 'pathao' ? 60 : 70;
-        const perKm = rideService === 'pathao' ? 35 : 45;
-        transitCost = Math.max(0, Math.round(base + distKm * perKm));
-        transitLabel = `${rideService === 'pathao' ? 'Pathao' : 'inDrive'} • estimated fare`;
-        extraStats = 'Fare estimate only; provider price may differ.';
-      }
+      const {
+        distanceKm: distKm,
+        durationMin: baseDurationMins,
+        geometry: routeGeometry
+      } = await fetchRoadRoute({
+        origin,
+        destination,
+        vehicleType,
+        signal: routeController.signal
+      });
+      const { transitCost, durationMins, transitLabel, extraStats } = calculateTravelEstimate({
+        vehicleType,
+        distKm,
+        baseDurationMins,
+        fuelEfficiency,
+        fuelPrice,
+        fuelType,
+        rideService
+      });
 
       setItinerary((prev) => [...prev, {
         id: `stop_${Date.now()}`,
@@ -593,8 +384,10 @@ function MainPageContent({
     setItinerary((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const itineraryDistanceKm = useMemo(() => itinerary.reduce((sum, stop) => sum + (Number.parseFloat(stop.info?.distance) || 0), 0), [itinerary]);
-  const itineraryDurationMin = useMemo(() => itinerary.reduce((sum, stop) => sum + (Number.parseFloat(stop.info?.duration) || 0), 0), [itinerary]);
+  const {
+    distanceKm: itineraryDistanceKm,
+    durationMin: itineraryDurationMin
+  } = useMemo(() => calculateItineraryTotals(itinerary), [itinerary]);
 
   const handleFinalizeJourney = () => {
     const userKey = currentUser?.email || currentUser?.id;
@@ -602,7 +395,7 @@ function MainPageContent({
       notify('Sign in to save a journey report.', 'warning');
       return;
     }
-    const journeyKey = `journey_journeys_${userKey}`;
+    const journeyKey = getUserStorageKey('journey_journeys', currentUser);
     const previous = safeStorageGet(journeyKey, []);
     const saved = Array.isArray(previous) ? previous : [];
     const journey = {
@@ -610,12 +403,12 @@ function MainPageContent({
       createdAt: new Date().toISOString(),
       city: selectedCity,
       totalBudget,
-      totalSpent: totalSpent.transport + totalSpent.accommodation + totalSpent.foodAndActivities,
+      totalSpent: calculateTotalEstimatedCost(totalSpent),
       totalDistanceKm: Number(itineraryDistanceKm.toFixed(1)),
       totalDurationMin: itineraryDurationMin,
       itinerary
     };
-    const next = [...saved, journey].slice(-20);
+    const next = appendJourneyReport(saved, journey);
     safeStorageSet(journeyKey, next);
     setSavedJourneyCount(next.length);
     setShowFinalizeModal(false);
@@ -699,11 +492,7 @@ function MainPageContent({
                 1. Allocate Trip Capital (NPR)
               </label>
               
-              {[
-                { key: 'transport', label: 'Transport', min: 500, max: 200000, step: 1000 },
-                { key: 'accommodation', label: 'Accommodation', min: 1000, max: 500000, step: 2000 },
-                { key: 'foodAndActivities', label: 'Food & Activities', min: 1000, max: 300000, step: 1000 }
-              ].map(cat => (
+              {BUDGET_FIELDS.map(cat => (
                 <div style={{marginBottom: '16px'}} key={cat.key}>
                   <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px'}}>
                     <span className="micro-label">{cat.label}</span>
@@ -737,79 +526,12 @@ function MainPageContent({
             </div>
 
             {/* 2. FUEL RATE & OFFICIAL NOC WEBSITE LINK */}
-            <div className="control-card" style={{ background: '#f0fdf4', borderColor: '#86efac' }}>
-              <label style={{ color: '#166534', fontWeight: 'bold', marginBottom: '8px', display: 'block' }}>
-                ⛽ Fuel Prices (NOC)
-              </label>
-              <p style={{ fontSize: '0.76rem', color: '#475569', margin: '0 0 10px 0', lineHeight: 1.45 }}>
-                Check the latest official petrol &amp; diesel rates on the Nepal Oil Corporation website, then enter the rate below for trip costing.
-              </p>
-
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '10px' }}>
-                <select
-                  className="editorial-select"
-                  value={fuelType}
-                  onChange={(e) => setFuelType(e.target.value)}
-                  style={{ flex: 1, padding: '6px 8px' }}
-                >
-                  <option value="petrol">Petrol</option>
-                  <option value="diesel">Diesel</option>
-                </select>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <span style={{ fontSize: '0.78rem', color: '#64748b' }}>Rs.</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={fuelPrice}
-                    onChange={(e) => setFuelPrice(Math.max(0, clampNumber(e.target.value)))}
-                    style={{ width: '80px', padding: '5px 6px', border: '1px solid #cbd5e1', borderRadius: '5px', textAlign: 'right' }}
-                    aria-label="Fuel rate in NPR per litre"
-                  />
-                  <span style={{ fontSize: '0.75rem', color: '#64748b' }}>/L</span>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <a
-                  href={NOC_OFFICIAL_URLS.petrol}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    flex: 1,
-                    textAlign: 'center',
-                    padding: '7px 10px',
-                    borderRadius: '6px',
-                    background: '#166534',
-                    color: '#ffffff',
-                    fontSize: '0.78rem',
-                    fontWeight: 600,
-                    textDecoration: 'none'
-                  }}
-                >
-                  Petrol Prices (NOC) ↗
-                </a>
-                <a
-                  href={NOC_OFFICIAL_URLS.diesel}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    flex: 1,
-                    textAlign: 'center',
-                    padding: '7px 10px',
-                    borderRadius: '6px',
-                    background: '#ffffff',
-                    color: '#166534',
-                    border: '1px solid #86efac',
-                    fontSize: '0.78rem',
-                    fontWeight: 600,
-                    textDecoration: 'none'
-                  }}
-                >
-                  Diesel Prices (NOC) ↗
-                </a>
-              </div>
-            </div>
+            <FuelPricePanel
+              fuelType={fuelType}
+              fuelPrice={fuelPrice}
+              onFuelTypeChange={setFuelType}
+              onFuelPriceChange={setFuelPrice}
+            />
 
             <div className="control-card">
               <label>3. Starting Location</label>
@@ -986,73 +708,17 @@ function MainPageContent({
           </div>
         </aside>
 
-        <section className="map-wrapper" style={{ minHeight: '520px', height: '100%' }}>
-          <MapContainer center={mapCenter} zoom={mapZoom} zoomControl={false} style={{ width: '100%', height: '100%', minHeight: '520px' }}>
-            <MapViewController center={mapCenter} zoom={mapZoom} />
-            <MapResizeHandler />
-            <ZoomControl position="topright" />
-            <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <Marker position={userLocation || [CITIES[selectedCity].lat, CITIES[selectedCity].lng]} icon={originIcon}>
-              <Popup><strong>{userLocation ? 'Your current location' : `${selectedCity} start point`}</strong></Popup>
-            </Marker>
-            
-            {listToRender.map(place => (
-              <Marker key={`search_${place.id}`} position={[place.lat, place.lng]} eventHandlers={{ click: () => handleSelectPlace(place) }}>
-                <Popup>
-                  <div className="map-popup-card">
-                    <strong>{place.name}</strong>
-                    <span>{place.address}</span>
-                    {place.isCustom && place.googleMapsUrl && (
-                      <a href={place.googleMapsUrl} target="_blank" rel="noreferrer" style={{ fontSize: '0.75rem', color: '#2563eb' }}>
-                        Open source map link ↗
-                      </a>
-                    )}
-                    <button className="popup-route-trigger" onClick={() => handleSelectPlace(place)}>Add to Itinerary</button>
-                  </div>
-                </Popup>
-              </Marker>
-            ))}
-
-            {adminMapOnlyPlaces.map((place) => (
-              <Marker key={`admin_map_${place.id}`} position={[Number(place.lat), Number(place.lng)]}>
-                <Popup>
-                  <div className="map-popup-card">
-                    <strong>{place.name}</strong>
-                    <span>{place.address}</span>
-                    <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Admin custom location</span>
-                    <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-                      <button
-                        className="popup-route-trigger"
-                        onClick={() => handleSelectPlace(place)}
-                        style={{ flex: 1 }}
-                      >
-                        Add to Itinerary
-                      </button>
-                      <button
-                        onClick={() => handleDeleteAdminCustomPlace(place.id)}
-                        style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#b91c1c', borderRadius: '4px', padding: '5px 7px', cursor: 'pointer' }}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                </Popup>
-              </Marker>
-            ))}
-
-            {itinerary.map((stop, index) => (
-              <React.Fragment key={stop.id}>
-                <Marker position={[stop.place.lat, stop.place.lng]}>
-                  <Popup>
-                    <strong>Stop {index + 1}: {stop.place.name}</strong><br/>
-                    {stop.info.distance} • {stop.info.duration}
-                  </Popup>
-                </Marker>
-                {stop.geometry && <Polyline color="#2563eb" opacity={0.85} positions={stop.geometry} weight={5} />}
-              </React.Fragment>
-            ))}
-          </MapContainer>
-        </section>
+        <JourneyMap
+          center={mapCenter}
+          zoom={mapZoom}
+          originPosition={userLocation || [CITIES[selectedCity].lat, CITIES[selectedCity].lng]}
+          originLabel={userLocation ? 'Your current location' : `${selectedCity} start point`}
+          places={listToRender}
+          adminPlaces={adminMapOnlyPlaces}
+          itinerary={itinerary}
+          onSelectPlace={handleSelectPlace}
+          onDeleteAdminPlace={handleDeleteAdminCustomPlace}
+        />
       </main>
 
       {/* ADMIN ADD CUSTOM PLACE MODAL */}
@@ -1225,9 +891,7 @@ function MainPageContent({
                   <div key={type} className={`clean-tier-card ${vehicleType === type ? 'active-tier' : ''}`} 
                     onClick={() => {
                       setVehicleType(type);
-                      if (type === 'bike') setFuelEfficiency(35);
-                      else if (type === 'car') setFuelEfficiency(12);
-                      else setFuelEfficiency(0);
+                      setFuelEfficiency(getDefaultEfficiency(type));
                     }}>
                     <span className="tier-icon">
                       {type === 'bike' ? '🏍️' : type === 'car' ? '🚗' : type === 'cycle' ? '🚲' : type === 'running' ? '👟' : '📱'}
@@ -1315,42 +979,7 @@ function MainPageContent({
               <button className="close-x-btn" onClick={() => setShowFinalizeModal(false)}>&times;</button>
             </div>
             
-            <div className="clean-modal-body" style={{ padding: '20px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '20px' }}>
-                <div style={{ background: '#f8fafc', padding: '15px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
-                  <span className="micro-label">Total Allocated Capital</span>
-                  <h2 style={{ color: '#1e293b', margin: '5px 0' }}>Rs. {totalBudget.toLocaleString()}</h2>
-                </div>
-                <div style={{ background: '#f8fafc', padding: '15px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
-                  <span className="micro-label">Total Estimated Cost</span>
-                  <h2 style={{ color: '#b91c1c', margin: '5px 0' }}>Rs. {(totalSpent.transport + totalSpent.accommodation + totalSpent.foodAndActivities).toLocaleString()}</h2>
-                </div>
-              </div>
-
-              <label className="micro-label" style={{ marginBottom: '10px', display: 'block' }}>Category Breakdown</label>
-              
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {[
-                  { label: 'Transport', budget: budgets.transport, spent: totalSpent.transport },
-                  { label: 'Accommodation', budget: budgets.accommodation, spent: totalSpent.accommodation },
-                  { label: 'Food & Activities', budget: budgets.foodAndActivities, spent: totalSpent.foodAndActivities }
-                ].map(cat => {
-                  const balance = cat.budget - cat.spent;
-                  return (
-                    <div key={cat.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
-                      <strong style={{ width: '120px' }}>{cat.label}</strong>
-                      <div style={{ textAlign: 'center', fontSize: '0.85rem' }}>
-                        <span style={{ color: '#64748b' }}>Budget: </span>Rs. {cat.budget.toLocaleString()}<br/>
-                        <span style={{ color: '#b91c1c' }}>Spent: </span>Rs. {cat.spent.toLocaleString()}
-                      </div>
-                      <div style={{ width: '100px', textAlign: 'right', fontWeight: 'bold', color: balance >= 0 ? '#10b981' : '#ef4444' }}>
-                        {balance >= 0 ? 'Left: ' : 'Over: '} Rs. {Math.abs(balance).toLocaleString()}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            <BudgetReport totalBudget={totalBudget} totalSpent={totalSpent} budgets={budgets} />
 
             <div className="clean-modal-footer" style={{ justifyContent: 'center', paddingTop: '20px' }}>
               <button className="admin-submit-btn" style={{ width: '100%', fontSize: '1.1rem', padding: '12px' }} onClick={handleFinalizeJourney} disabled={!currentUser}>
